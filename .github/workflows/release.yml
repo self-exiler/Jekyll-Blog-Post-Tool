@@ -1,8 +1,12 @@
 name: Release
 
-# 触发方式：
-#  1. 推送 v 开头的 tag（如 v1.2.0）→ 云端编译并自动创建 GitHub Release，附上安装包
-#  2. Actions 页面手动 Run workflow（填版本号）→ 仅编译并上传构建产物，不发 Release
+# 触发器只做编排：真正的构建、测试、打包、发布都在 reusable-build.yml 里。
+#
+#   推 v* tag          → 编译两个 MSI 并发 GitHub Release
+#   手动 Run workflow  → 按输入的版本号编译；勾选 publish 才建 Release，否则只出 Actions 产物
+#
+# 版本号改动一律走 installer/bump.ps1（改源码字段 + 打 tag），不要手打 tag 或手填不一致的版本。
+
 on:
   push:
     tags:
@@ -10,61 +14,28 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '安装包版本号（如 1.2.0，不带 v 前缀）'
+        description: 安装包版本号（三段数字，不带 v；必须与源码版本字段一致）
         required: true
-        default: '1.2.0'
+        type: string
+      publish:
+        description: 创建 GitHub Release（不勾选 = 只出 Actions 产物）
+        required: false
+        type: boolean
+        default: false
 
+# 可复用工作流的 permissions 不能超过调用者，发布所需的写权限必须在这里给
 permissions:
   contents: write
 
-env:
-  WIX_VERSION: '5.0.2'
+concurrency:
+  group: release-${{ github.ref }}
+  # 发布流程不能取消：取消正在上传附件的 Release 会留下半个发布
+  cancel-in-progress: false
 
 jobs:
-  build:
-    name: 编译安装包（.NET + Rust）
-    runs-on: windows-latest
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 安装 .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      # windows-latest 自带 rustup（stable-x86_64-pc-windows-msvc）与 Windows SDK，
-      # jp-app 的 build.rs（winresource 编 exe 图标）直接可用
-      - name: 安装 WiX Toolset
-        shell: pwsh
-        run: |
-          dotnet tool install -g wix --version $env:WIX_VERSION
-          wix extension add -g "WixToolset.UI.wixext/$env:WIX_VERSION"
-
-      - name: 确定版本号（tag 优先去 v 前缀，手动触发用输入值）
-        id: ver
-        shell: pwsh
-        run: |
-          $v = '${{ inputs.version }}'
-          if (-not $v) { $v = ($env:GITHUB_REF_NAME -replace '^v', '') }
-          "version=$v" >> $env:GITHUB_OUTPUT
-          Write-Output "版本号：$v"
-
-      - name: 编译两个版本并打包 MSI
-        shell: pwsh
-        run: ./installer/build.ps1 -Version '${{ steps.ver.outputs.version }}' -Target all
-
-      - name: 上传构建产物（Actions 页面可下载）
-        uses: actions/upload-artifact@v4
-        with:
-          name: JekyllPostTool-windows-x64-${{ steps.ver.outputs.version }}-msi
-          path: installer/output/*.msi
-          if-no-files-found: error
-
-      - name: 创建 GitHub Release 并附安装包
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: installer/output/*.msi
-          generate_release_notes: true
-          fail_on_unmatched_files: true
+  release:
+    uses: ./.github/workflows/reusable-build.yml
+    with:
+      version: ${{ inputs.version || '' }}
+      publish: ${{ startsWith(github.ref, 'refs/tags/') || inputs.publish }}
+    secrets: inherit

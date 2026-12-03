@@ -4,7 +4,7 @@
 换成 Rust + windows-rs，直接对着 WinRT/COM 接口搭 UI。业务语义（校验、文件名、YAML、冲突处理、
 外部修改检测）逐条对齐 .NET 侧，不做行为改动。
 
-> **当前状态：已编译、236 个测试全绿、GUI 实机跑通**（2026-09-30，MSVC 工具链，
+> **初版验证：已编译、236 个测试全绿、GUI 实机跑通**（2026-09-30，MSVC 工具链，
 > WinAppSDK 运行时 2.5.1.0）。五个页面逐一渲染验证，标题输入 → 文件名/front matter
 > 预览联动正常。首轮 `cargo check` 修掉约 56 个编译错误（`Param<T>`/`Ref<T>` 形参、
 > 控件类的双重 `#[cfg]` 门控、windows crate 缺特性等），运行期修掉两个真 bug，
@@ -39,7 +39,7 @@ src-rs/
         ├── assets/AppIcon.ico          #   窗口图标（DIB 版，由 scripts/gen-icon-asset.py 转出）
         ├── main.rs                     #   STA + PackageDependency + Application::Start（组合根入口）
         ├── app.rs                      #   OnLaunched + NavigationView + 页面类型解析
-        ├── window.rs                   #   标题/尺寸/居中/Mica/深色标题栏（原 MainWindow）
+        ├── window.rs                   #   标题栏、Mica、窗口尺寸与居中（原 MainWindow）
         ├── icon.rs                     #   .ico 解析 + CreateIconIndirect 造 HICON + WM_SETICON
         ├── runtime.rs                  #   DispatcherQueue 派发、工作线程回投、防抖、崩溃日志
         ├── services/                   #   Services 聚合（手写组合根）、对话框、选择器、项目上下文
@@ -54,7 +54,7 @@ src-rs/
 
 依赖方向与 .NET 版一致：`jp-app → jp-application → jp-domain`，`jp-infrastructure` 实现
 domain/application 里的 trait。单元测试就近放在各 crate 的 `#[cfg(test)]` 里，
-共 244 个（domain 42 / application 53 / infrastructure 58 / app 91），
+共 243 个（domain 42 / application 53 / infrastructure 58 / app 90），
 其中 `jp-app` 的用例只覆盖不依赖 WinUI 运行时的部分（`markdown_edit`、`md_render`、
 `PostForm` 映射与预览、
 窗口几何/摆放决策、.ico 解析与选档、路径与常量表）——`tests/` 那三个 .NET 测试工程在 Rust 侧没有对应物，
@@ -74,7 +74,8 @@ domain/application 里的 trait。单元测试就近放在各 crate 的 `#[cfg(t
 `UI_Composition`（`NavigationViewItem` 整个类都挂在它下面）、`UI_Xaml_Input`（`UIElement::Focus`）、
 `UI_Xaml_Controls`/`UI_Xaml_Navigation`（控件与 `Frame` 导航）、`XamlApp`/`XamlApp_Navigation`
 （`Application` 组合与自定义页面类型解析）、`MsixDynamicDependency`（未打包运行）、
-`UI_Windowing`（`AppWindow`）、`UI_Xaml_Media`（`MicaBackdrop`/`FontFamily`/`SolidColorBrush`）。
+`UI_Windowing`（`AppWindow`）、`UI_Xaml_Media`（`MicaBackdrop`/`FontFamily`/`SolidColorBrush`）、
+`UI_Xaml_Media_Imaging`（标题栏图标）、`UI_Xaml_Automation`（控件的辅助功能名称）。
 
 ## 运行模型
 
@@ -90,7 +91,8 @@ domain/application 里的 trait。单元测试就近放在各 crate 的 `#[cfg(t
 防抖用 `DispatcherQueueTimer`（`runtime::Debounce`）而非 `Task.Delay`，与原版 `_previewTimer`
 同为 150 ms（头信息页）/ 300 ms（正文页）。
 
-**UI 全部由代码构建**：没有 XAML、没有 `x:Bind`、没有 `DataTemplate`、没有 `Style` 与主题资源字典。
+**控件树由代码构建**：启动时用 `XamlReader` 加载两版共用的
+[`Gallery.xaml`](../src/JekyllPostTool.App/Styles/Gallery.xaml)，并使用原生 WinUI 深浅色、强调色和高对比度资源。
 每个页面进入时（`OnNavigatedTo`）搭一次控件树并把状态推进去，事件回调把值拉回状态；
 两边都是幂等的——程序化 `SetText` 会再触发一次 `TextChanged`，但写回同一个值，不成环。
 `Controls ↔ Refresh ↔ 命令条` 之间用 `pages::Slot` 做一层延迟绑定来断开引用环，
@@ -103,16 +105,9 @@ domain/application 里的 trait。单元测试就近放在各 crate 的 `#[cfg(t
 | 位置        | .NET 版                                                                       | Rust 版                                                                                     | 原因                                                                                             |
 | ----------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | 日期 / 时间 | `CalendarDatePicker` + `TimePicker`                                       | 两个`TextBox`，占位符 `YYYY-MM-DD` / `HH:mm`                                          | 投影里能建，但样式、本地化与 flyout 全要自己撑；解析规则本来就在`PostForm` 里                  |
-| 作者选择    | `DropDownButton` + `Flyout` 多选列表                                      | 平铺`CheckBox` 列表 + 一行已选摘要                                                        | 下拉本身在投影里，但 flyout 里的多选列表没有`DataTemplate` 可写                                |
-| 正文预览    | `MarkdownTextBlock`（CommunityToolkit）                                     | 自研近似渲染（`md_render` + `markdown_view`）：标题分级、粗斜体/删除线/行内码、链接可点、引用竖条、列表/表格/代码块/分隔线均有形态；图片为灰色 `[图片]` 占位，脚注/HTML 按文本降级 | CommunityToolkit 的控件不在 WinAppSDK 元数据里                                                   |
-| 正文工具栏  | `ToggleButton` + `FontIcon`                                               | `CheckBox「预览」`+ 文本字形按钮（`B I ~~ H2 H3 “ </> 代码块 链接 ≡ 1. 表格`）        | `FontIcon` 得手写 `Segoe Fluent Icons` 码点，离线无法校验渲染结果，改用可读的 ASCII/中文标记 |
-| 分节容器    | `SettingsCard`                                                              | 圆角`Border` + 小标题                                                                     | 同上，CommunityToolkit 不在投影里                                                                |
-| 主题        | 跟随系统深浅色，颜色取主题资源                                                | 固定半透明 ARGB（8%/12% 中性灰、次要文字 78% 不透明）                                       | 代码构建拿不到`TryFindResource`                                                                |
-| 标题栏      | `ExtendsContentIntoTitleBar` + 自定义 `TitleBar` + `Assets/AppIcon.ico` | 系统默认标题栏（DWM `USE_IMMERSIVE_DARK_MODE` 转深色，与钉死的深色正文一致），文案「Jekyll 博文工具」（原版字面量是程序集名`JekyllPostTool.App`）；图标见下一行 | 自绘可拖拽区与 caption 命中区成本不抵收益                                      |
+| 正文预览    | `MarkdownTextBlock`（CommunityToolkit）                                     | 自研近似渲染（`md_render` + `markdown_view`）：标题分级、粗斜体/删除线/行内码、链接可点、引用竖条、列表/表格/代码块/分隔线均有形态；图片显示为 `[图片]` 占位，脚注/HTML 按文本降级 | CommunityToolkit 的控件不在 WinAppSDK 元数据里                                                   |
 | 窗口图标    | `AppWindow.SetIcon("Assets/AppIcon.ico")`（打包资源相对 URI）           | `include_bytes!` 内嵌 `crates/jp-app/assets/AppIcon.ico`，`WM_SETICON` 挂 caption 与任务栏两档，尺寸按 `GetSystemMetricsForDpi` 取 | 未打包 + 代码构建没有 `ms-appx` 解析；原件是 PNG 条目，需先转 DIB（见坑 4）  |
 | exe 文件图标 | csproj `<ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>`          | `crates/jp-app/build.rs` 用 `winresource` 生成 `RT_GROUP_ICON`（同一份 DIB .ico，五帧全带） | rustc 无内建图标支持；资源管理器/固定到开始菜单看的是 exe 里这份资源         |
-| 导航项      | `Icon="Folder"/"Contact"/…`                                                | 无图标                                                                                      | 代码构建只能填字形码                                                                             |
-| 宽窄布局    | `AdaptiveTrigger`（按物理像素）                                             | `SizeChanged` + 逻辑像素阈值 820                                                          | 与原版一致地用逻辑像素判定，行为见`pages/mod.rs`                                               |
 
 行为差异只有一处：
 
@@ -145,8 +140,8 @@ domain/application 里的 trait。单元测试就近放在各 crate 的 `#[cfg(t
    `IReference<bool>` 会被 XAML 属性系统拒绝（E_FAIL，错误消息谎报
    `Windows.ApplicationModel.LimitedAccessFeatures`）。`widgets::bool_reference` 改走
    `PropertyValue::CreateBoolean`。
-3. **导航回调要用 `InvokedItemContainer()`**：WinUI 3 的 `InvokedItem()` 回吐的是项的
-   `Content`（我们的 `TextBlock`），cast 成 `NavigationViewItem` 得 `E_NOINTERFACE`。
+3. **导航要同步当前页和选中项**：从 `SelectionChanged` 读取导航项，返回时用 `Frame.Navigated`
+   同步高亮及返回按钮状态。
 4. **`CreateIconFromResourceEx` 在本机不可用**：对 PNG 压缩条目（.NET 那份 .ico 的全部七档）
    和 BMP 条目（连 `C:\Windows\System32\OneDrive.ico` 也一样）都返回 NULL，`GetLastError`
    还不给信息。`icon::build` 因此自己摆像素：`CreateDIBSection`（32bpp 顶向下 BGRA）+
@@ -180,9 +175,10 @@ domain/application 里的 trait。单元测试就近放在各 crate 的 `#[cfg(t
    就 `0xC0000135` 退出。`PackageDependency::initialize()` 默认探测 2.5（从高到低），
    这份本地 DLL 的版本要与实际解析到的框架包一致——开发时直接从
    `C:\Program Files\WindowsApps\Microsoft.WindowsAppRuntime.<版本>_*\` 拷一份进 `target/debug/`。
-   正式分发已接入 `installer/`：MSI 内嵌官方 redist 安装器（安装时 `--quiet` 注册运行时包），
-   exe 旁的 DLL 由 `installer/build.ps1` 从同版本 redist 的 Framework MSIX 解出，保证一致。
-2. **不产 `resources.pri`**：上游示例为绕开 [WindowsAppSDK#5940](https://github.com/microsoft/WindowsAppSDK/issues/5940)
+   正式分发已接入 `installer/`：MSI **不内嵌运行时**，安装期检测目标机是否装了
+   Windows App Runtime 2.5.1+，缺失时给官方下载按钮；exe 旁的转发 DLL 由
+   `installer/build.ps1` 从同版本 redist 的 Framework MSIX 解出，保证与检测下限一致。
+2. **不产 `resources.pri`**：共享样式与标题栏 PNG 均编入可执行文件。上游示例为绕开 [WindowsAppSDK#5940](https://github.com/microsoft/WindowsAppSDK/issues/5940)
    在 `Application::Start` 里接 `ResourceManagerRequested` 并指向 `resources.pri`。本项目没有资源包，
    照搬只会得到一个必然取不到资源的空管理器，所以**没有接**。实测五页渲染未撞资源查找异常。
 3. `GitHub Actions` 发布管线（`.github/workflows`）与 `installer/` 已同时覆盖 .NET 版与本目录：
@@ -196,14 +192,15 @@ domain/application 里的 trait。单元测试就近放在各 crate 的 `#[cfg(t
 
 ```powershell
 cd src-rs
-cargo test                       # 236 个用例，不启动 WinUI
+cargo test                       # 243 个用例，不启动 WinUI
 cargo run --bin jp-app           # 必须在桌面会话里跑；Release 用 cargo run --release --bin jp-app
 ```
 
-打 MSI 安装包（含 WinAppSDK redist 下载与运行时 DLL 提取，前置 `dotnet tool install -g wix`）：
+打 MSI 安装包（Rust 版只打 exe + 转发 DLL，不携带运行时；前置 `.config/dotnet-tools.json`
+里钉的 WiX 5.0.2，`build.ps1` 会自动 `dotnet tool restore`）：
 
 ```powershell
-powershell -File installer\build.ps1 -Target rust -Version 1.2.0
+pwsh -File installer\build.ps1 -Target rust -Version 1.2.0
 ```
 
 改了 .NET 那份 `AppIcon.ico` 之后重新生成 Rust 侧的图标资源（需要 Python + Pillow）。

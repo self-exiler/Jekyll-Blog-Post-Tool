@@ -2,19 +2,21 @@
 <!--
   Jekyll Post Tool（Rust 版，src-rs/jp-app）WiX v5 安装包定义。
   由 installer/build.ps1 调用：
-    wix build JekyllPostTool.Rust.wxs -d Version=... -d RustStage=... -d RuntimeInstaller=...
+    wix build JekyllPostTool.Rust.wxs -arch x64 -d Version=... -d RustStage=... -d RuntimeCheckDll=...
 
-  与 .NET 版（自包含）不同，Rust 版是未打包（unpackaged）运行：
+  Rust 版是未打包（unpackaged）运行：
     - exe 旁必须带一份 Microsoft.WindowsAppRuntime.dll（winui3 的 MsixDynamicDependency
-      是静态导入，缺 DLL 进程在 main 之前 0xC0000135 退出）；
+      是静态导入，缺 DLL 进程在 main 之前 0xC0000135 退出）。这是 2.5 MB 的转发 DLL，
+      **不是**运行时本体。
     - 运行期靠 PackageDependency 挂接 WinAppSDK 2.x 框架包（Microsoft.WindowsAppRuntime.2），
       目标机必须已注册该框架包。
-  因此本安装器内嵌官方 redist 安装器（WindowsAppRuntimeInstall-x64.exe，存 Binary 表），
-  安装时以 - -quiet 静默执行：它按用户注册 Framework/Main/Singleton/DDLM 包，无需管理员，
-  已装同版本时幂等跳过。两份二进制均由 build.ps1 从 redist ZIP 解出并放进 RustStage/缓存。
+  MSI 不内嵌 redist 安装器、不改目标机的运行时；安装期只检测，缺失时由 RuntimeCheckDlg
+  引导到微软官方下载页。转发 DLL 由 build.ps1 从 redist ZIP 解出并放进 RustStage。
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <?include RuntimeCheck.wxi ?>
 
   <Package Name="Jekyll Post Tool (Rust)"
            Manufacturer="self-exiler"
@@ -25,6 +27,14 @@
 
     <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 [ProductName]，无法降级。" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Rust 版不需要 .NET；只检测 Windows App Runtime。
+         下限必须与 build.ps1 的 $WinAppSdkVersion 一致，build.ps1 会校验这一条。 -->
+    <Property Id="JPT_DOTNET_MAJOR" Value="0" />
+    <Property Id="JPT_WINAPPSDK_MIN" Value="2.5.1.0" />
+    <!-- 没有 JPT_DOTNET_URL：JPT_DOTNET_MAJOR=0，不会显示 .NET 下载按钮（WiX 不允许空值属性） -->
+    <Property Id="JPT_WINAPPSDK_URL"
+              Value="https://aka.ms/windowsappsdk/2.5/2.5.1/windowsappruntimeinstall-x64.exe" />
 
     <Icon Id="AppIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)..\src\JekyllPostTool.App\Assets\AppIcon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
@@ -42,16 +52,6 @@
     <CustomAction Id="LaunchApplication" Directory="INSTALLFOLDER"
                   ExeCommand="jp-app.exe"
                   Return="asyncNoWait" Impersonate="yes" Execute="immediate" />
-
-    <!-- WinAppSDK 运行时 redist（Type 2：exe 存 Binary 表，MSI 释放到临时目录执行，不占安装目录） -->
-    <Binary Id="WinAppSdkRedist" SourceFile="$(var.RuntimeInstaller)" />
-    <CustomAction Id="InstallWinAppRuntime" BinaryRef="WinAppSdkRedist"
-                  ExeCommand="--quiet"
-                  Return="check" Impersonate="yes" Execute="deferred" />
-    <InstallExecuteSequence>
-      <!-- 卸载（REMOVE）不碰共享的 WinAppSDK 框架包；安装/修改/重装都确保运行时就位 -->
-      <Custom Action="InstallWinAppRuntime" After="InstallFiles" Condition="NOT REMOVE" />
-    </InstallExecuteSequence>
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">

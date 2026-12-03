@@ -18,7 +18,7 @@
 
 | 层     | 技术                                                                 |
 | ------ | -------------------------------------------------------------------- |
-| UI     | WinUI 3（Windows App SDK 2.3），仿 Windows 设置风格                  |
+| UI     | WinUI 3（Windows App SDK 2.3），采用 [WinUI Gallery](https://github.com/microsoft/WinUI-Gallery) 的导航和页面样式 |
 | 框架   | .NET 10，CommunityToolkit.Mvvm（MVVM 源生成器）                      |
 | YAML   | YamlDotNet                                                           |
 | 组合根 | 手写对象装配（`App.xaml.cs`，全部单例，无 DI 容器）                |
@@ -122,29 +122,35 @@ tests/
 └── JekyllPostTool.Infrastructure.Tests/#   仓储 / YAML 序列化 / OpenAI 服务
 
 installer/
-├── JekyllPostTool.wxs                  # WiX v5 定义：.NET 版 MSI（按用户安装，自包含）
-├── JekyllPostTool.Rust.wxs             # WiX v5 定义：Rust 版 MSI（内嵌 WinAppSDK redist）
-├── build.ps1                           # 编译 + 打包两个版本一条龙
+├── JekyllPostTool.wxs                  # WiX v5 定义：.NET 版 MSI（按用户安装，框架依赖）
+├── JekyllPostTool.Rust.wxs             # WiX v5 定义：Rust 版 MSI（exe + 转发 DLL，不含运行时）
+├── RuntimeCheck.wxi                    # 共用的安装期运行时检查对话框
+├── tools/RuntimeCheck.cpp              # 检测 .NET 10 x64 / Windows App Runtime，缺失时引导下载
+├── build.ps1                           # 唯一构建入口：编译 + 测试 + 打两个 MSI
+├── bump.ps1                            # 唯一版本入口：改源码字段 + 打 tag / -Verify / -PrintVersion
 └── README.md                           # 打包与维护说明
 ```
 
 ## 另一种架构：Rust（`src-rs/`）
 
 同一套分层用 Rust + windows-rs 重写了一遍：业务层逐条对齐 .NET 实现（校验、文件名、YAML、冲突处理、
-外部修改检测都不改行为），表示层改为**纯代码构建 WinUI 3**——没有 XAML、没有 `x:Bind`、没有 MVVM
-源生成器，`async` 命令换成「工作线程执行 + `DispatcherQueue` 回投 UI 线程」。
+外部修改检测都不改行为），表示层用 Rust 代码构建 WinUI 3 页面，与 .NET 版共用
+[`Gallery.xaml`](src/JekyllPostTool.App/Styles/Gallery.xaml) 样式字典。`async` 命令换成「工作线程执行 + `DispatcherQueue` 回投 UI 线程」。
 WinUI 投影取自 `winui3`（官方 `windows` crate 的元数据不含 `Microsoft.UI.Xaml`）。
 
 - 与 .NET 版的差异清单、已知风险（含运行期实测出的几个坑）见 [`src-rs/README.md`](src-rs/README.md)；
 - 已接入 `installer/` 与 GitHub Release 管线：Rust 版打包为
-  `JekyllPostTool_Rust-windows-x64-<版本>.msi`（安装时静默注册 WinAppSDK 运行时），与 .NET 版并列发布。
+  `JekyllPostTool_Rust-windows-x64-<版本>.msi`（安装期检测 Windows App Runtime，缺失时引导下载），
+  与 .NET 版并列发布。
 
 ## 开发环境
 
 - **OS**：Windows 10 1809+ / Windows 11（x64）
 - **SDK**：[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
-- **运行时**：Debug 运行依赖系统安装的 Windows App Runtime 2.3+
-  （[下载](https://aka.ms/windowsappsdk/2.3/latest/windowsappruntimeinstall-x64.exe)，Release 发布为自包含，无此要求）
+- **运行时**：开发与安装包运行都依赖系统装的 .NET 10 x64 运行时
+  （[下载](https://aka.ms/dotnet/10.0/dotnet-runtime-win-x64.exe)）与 Windows App Runtime 2.3+
+  （[下载](https://aka.ms/windowsappsdk/2.3/latest/windowsappruntimeinstall-x64.exe)）。
+  安装包不自包含运行时，安装向导会检测这两项并给下载按钮。
 - **IDE**：Visual Studio 2022 或 VS Code / Rider
 - **Rust**（仅 `src-rs/` 需要）：rustup `stable-x86_64-pc-windows-msvc`
 
@@ -163,27 +169,29 @@ dotnet test JekyllPostTool.slnx
 
 ## 打包与分发
 
-用 **WiX Toolset v5** 打成按用户安装的 MSI，两个版本并行发布：
+用 **WiX Toolset 5.0.2**（版本钉在 `.config/dotnet-tools.json`）打成按用户安装的 MSI，两个版本并行发布：
 
 | 版本 | 产物 | 运行时处理 |
 | --- | --- | --- |
-| .NET | `JekyllPostTool-windows-x64-<版本>.msi`（约 83MB） | 发布为**完全自包含**，MSI 不装任何依赖 |
-| Rust | `JekyllPostTool_Rust-windows-x64-<版本>.msi`（约 122MB） | 内嵌 WinAppSDK 2.5.1 redist，安装时静默注册运行时 |
+| .NET | `JekyllPostTool-windows-x64-<版本>.msi`（约 27 MB） | 框架依赖发布，**不携带**运行时；安装期检测 .NET 10 x64 + Windows App Runtime 2.3.1+ |
+| Rust | `JekyllPostTool_Rust-windows-x64-<版本>.msi`（约 3 MB） | 只带 exe + 转发 DLL，**不携带**运行时；安装期检测 Windows App Runtime 2.5.1+ |
 
 - 安装位置：`%LOCALAPPDATA%\Programs\JekyllPostTool`（Rust 版为 `JekyllPostTool-rust`）
 - **无需管理员权限、全程无 UAC**，面向 Windows 10 1809+ x64
-- 推 `v*` tag 时 GitHub Actions 自动编译两个 MSI 并挂到 Release（`installer/build.ps1` 本地同样可跑）
+- 缺失运行时时安装向导会列出缺哪一项，并提供微软官方下载按钮与“重新检测”，不代装机、不提权
+- 推 `v*` tag 时 GitHub Actions 编译两个 MSI 并挂到 Release（`installer/build.ps1` 本地同样可跑）
+- 版本号只有一个入口：`installer/bump.ps1`，CI 只用 `-Verify` 校验 tag 与源码一致
 
 ```powershell
-# 前置：dotnet tool install -g wix；Rust 版另需 rustup（stable-msvc）
-powershell -File installer\build.ps1                     # 两个版本都构建
-powershell -File installer\build.ps1 -Version 1.2.0      # 指定版本号
-powershell -File installer\build.ps1 -Target rust        # 只构建 Rust 版
-powershell -File installer\build.ps1 -SkipPublish        # 复用已有编译产物
+# 前置：.NET 10 SDK / rustup（stable-msvc）/ VS C++ 生成工具（编译安装期检测 DLL）
+# WiX 不用单独装：build.ps1 会按仓库固定版本 dotnet tool restore
+pwsh -File installer\build.ps1                           # 测试 + 两个版本都构建
+pwsh -File installer\build.ps1 -Version 1.3.0            # 指定版本号
+pwsh -File installer\build.ps1 -Target rust              # 只构建 Rust 版
+pwsh -File installer\build.ps1 -SkipPublish              # 复用已编译产物，只重打 MSI
 ```
 
-细节见 [installer/README.md](installer/README.md)。注意：Release 的
-`SelfContained` / `WindowsAppSDKSelfContained` 不可改回 false，否则 .NET 版安装包将不内置运行时。
+细节（三层入口、运行时检测逻辑、不自包含断言、发布流水线）见 [installer/README.md](installer/README.md)。
 
 ## 使用指南
 

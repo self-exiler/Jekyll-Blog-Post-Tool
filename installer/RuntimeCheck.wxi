@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  安装期运行时检查（两个 MSI 共用）。
+
+  设计前提：安装包**不携带** .NET 与 Windows App Runtime 运行时本体，只装应用文件。
+  因此安装前必须确认目标机已具备所需组件；缺失时本对话框给出微软官方下载入口，
+  由用户自行安装后点“重新检测”，不代装机、不静默提权。
+
+  由 build.ps1 传入：
+    -d RuntimeCheckDll=<installer/cache/runtime-check/JptRuntimeCheck.dll>
+
+  各产品在自己的 wxs 里定义：
+    JPT_DOTNET_MAJOR      需要的主版本；0 表示不要求 .NET（Rust 版）
+    JPT_WINAPPSDK_MIN     最低 Windows App Runtime 版本；0 表示不检查
+    JPT_DOTNET_URL        .NET 下载地址（JPT_DOTNET_MAJOR=0 时可留空）
+    JPT_WINAPPSDK_URL     Windows App Runtime 下载地址
+-->
+<Include xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Fragment>
+    <Binary Id="JptRuntimeCheck" SourceFile="$(var.RuntimeCheckDll)" />
+
+    <CustomAction Id="CheckRuntime" BinaryRef="JptRuntimeCheck" DllEntry="CheckRuntime"
+                  Execute="immediate" Impersonate="yes" Return="check" />
+    <CustomAction Id="OpenDotnetDownload" BinaryRef="JptRuntimeCheck"
+                  DllEntry="OpenDotnetDownload" Execute="immediate" Impersonate="yes"
+                  Return="ignore" />
+    <CustomAction Id="OpenWinAppSdkDownload" BinaryRef="JptRuntimeCheck"
+                  DllEntry="OpenWinAppSdkDownload" Execute="immediate" Impersonate="yes"
+                  Return="ignore" />
+
+    <!-- 必须在向导显示任何依赖 JPT_* 的页面之前把属性算出来 -->
+    <InstallUISequence>
+      <Custom Action="CheckRuntime" After="CostFinalize" />
+    </InstallUISequence>
+    <!-- 静默安装没有 UI 序列，仍执行一次并把结论写进日志（不阻断安装） -->
+    <InstallExecuteSequence>
+      <Custom Action="CheckRuntime" Before="InstallFiles" />
+    </InstallExecuteSequence>
+
+    <UI>
+      <Dialog Id="RuntimeCheckDlg" Width="370" Height="270" Title="[ProductName] 安装向导">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44"
+                 TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="373" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="373" Height="0" />
+
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15"
+                 Transparent="yes" NoPrefix="yes" Text="运行时检查" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15"
+                 Transparent="yes" NoPrefix="yes"
+                 Text="安装包不携带运行时，安装前先检查目标机。" />
+
+        <Control Id="DotnetMissing" Type="Text" X="25" Y="62" Width="320" Height="15"
+                 NoPrefix="yes" Hidden="yes" ShowCondition="JPT_DOTNET_MISSING = 1"
+                 Text="• 未检测到 .NET [JPT_DOTNET_MAJOR] x64 运行时。" />
+        <Control Id="WinAppSdkMissing" Type="Text" X="25" Y="80" Width="320" Height="15"
+                 NoPrefix="yes" Hidden="yes" ShowCondition="JPT_WINAPPSDK_MISSING = 1"
+                 Text="• 未检测到 Windows App Runtime [JPT_WINAPPSDK_MIN] 或更高版本。" />
+        <Control Id="AllPresent" Type="Text" X="25" Y="62" Width="320" Height="15"
+                 NoPrefix="yes" Hidden="yes" ShowCondition="JPT_RUNTIME_MISSING &lt;&gt; 1"
+                 Text="运行时已就绪，可以继续安装。" />
+
+        <Control Id="Hint" Type="Text" X="25" Y="105" Width="320" Height="40"
+                 NoPrefix="yes" Hidden="yes" ShowCondition="JPT_RUNTIME_MISSING = 1"
+                 Text="点击下方按钮会打开微软官方下载页。装好后回到本窗口点“重新检测”；也可以先继续安装，但在补齐运行时之前应用无法启动。" />
+
+        <Control Id="DownloadDotnet" Type="PushButton" X="25" Y="156" Width="112"
+                 Height="17" Hidden="yes" ShowCondition="JPT_DOTNET_MISSING = 1"
+                 Text="下载 .NET 运行时">
+          <Publish Event="DoAction" Value="OpenDotnetDownload" />
+        </Control>
+        <Control Id="DownloadWinAppSdk" Type="PushButton" X="145" Y="156" Width="132"
+                 Height="17" Hidden="yes" ShowCondition="JPT_WINAPPSDK_MISSING = 1"
+                 Text="下载 App Runtime">
+          <Publish Event="DoAction" Value="OpenWinAppSdkDownload" />
+        </Control>
+        <Control Id="Recheck" Type="PushButton" X="25" Y="186" Width="80" Height="17"
+                 Hidden="yes" ShowCondition="JPT_RUNTIME_MISSING = 1" Text="重新检测">
+          <Publish Event="DoAction" Value="CheckRuntime" Order="1" />
+          <Publish Event="NewDialog" Value="RuntimeCheckDlg" Order="2" />
+        </Control>
+
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17"
+                 Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="CustomizeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17"
+                 Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17"
+                 Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- 内置 CustomizeDlg 的 Next 已用 Order=1 指向 VerifyReadyDlg；
+           这里 Order=2 且条件成立时覆盖它，把运行时检查插在功能选择之后 -->
+      <Publish Dialog="CustomizeDlg" Control="Next" Event="NewDialog"
+               Value="RuntimeCheckDlg" Order="2" Condition="JPT_RUNTIME_MISSING = 1" />
+    </UI>
+  </Fragment>
+
+</Include>
