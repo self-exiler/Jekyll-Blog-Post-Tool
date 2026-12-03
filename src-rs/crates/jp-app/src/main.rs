@@ -2,13 +2,13 @@
 //!
 //! 对偶 .NET 侧由 WinUI 模板生成的启动路径（`Program` 的 BootStrapper + `App.xaml`），
 //! 差别有三：
-//! 1. 未打包运行，靠 `PackageDependency` 把 WindowsAppRuntime 挂进进程（安装包不带 MSIX）；
+//! 1. 未打包运行，靠 `PackageDependency` 把已安装的 Windows App Runtime 挂进进程；
 //! 2. 显式声明 Per-Monitor V2 DPI 感知——打包模板由 manifest 提供，这里没有 manifest；
 //! 3. 没有 `StartupUri`：`App::OnLaunched` 自己建窗口（见 `app.rs`）。
 //!
 //! 已知风险（详见 `src-rs/README.md`）：上游示例在 WinAppSDK 1.8 上要额外接
 //! `ResourceManagerRequested` 并指向 `resources.pri`（microsoft/WindowsAppSDK#5940）。
-//! 本项目不产 `.pri`（无 XAML、无资源包），照搬那段只会得到一个必然失败的空资源管理器，
+//! 本项目不产 `.pri`（共享样式和图标直接嵌入二进制），照搬那段只会得到一个必然失败的空资源管理器，
 //! 因此不接——若运行期在控件主题里撞到资源查找异常，那是这条差异的表现，不是新 bug。
 
 // cargo 默认把 exe 链成控制台子系统，双击会多开一个黑框；纯 GUI 程序按 windows 子系统走
@@ -51,8 +51,17 @@ fn start() -> Result<()> {
 
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
-    // 生命周期与进程一致，句柄只需保活到退出
-    let _dependency = PackageDependency::initialize()?;
+    // 生命周期与进程一致，句柄只需保活到退出。
+    // 运行时缺失时给出明确的下载入口，而不是只留一行 HRESULT。
+    let _dependency = PackageDependency::initialize().map_err(|error| {
+        windows_core::Error::new(
+            error.code(),
+            format!(
+                "Windows App Runtime 2.5 未安装或不可用，请先安装后重试：\
+                 https://aka.ms/windowsappsdk/2.5/2.5.1/windowsappruntimeinstall-x64.exe（{error}）"
+            ),
+        )
+    })?;
 
     // 对偶 `App.OnUnhandledException`：记日志后照常 panic（不在不一致状态下继续跑）
     let _ = std::panic::set_hook(Box::new(|info| {

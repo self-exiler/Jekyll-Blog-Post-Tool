@@ -15,7 +15,7 @@ public sealed partial class AuthorOption : ObservableObject
     public string DisplayName { get; }
 
     [ObservableProperty]
-    private bool _isSelected;
+    public partial bool IsSelected { get; set; }
 
     public AuthorOption(Author author, Action onSelectionChanged)
     {

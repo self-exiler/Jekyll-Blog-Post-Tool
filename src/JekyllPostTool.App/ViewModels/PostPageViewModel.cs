@@ -18,6 +18,8 @@ namespace JekyllPostTool_App.ViewModels;
 /// </summary>
 public sealed partial class PostPageViewModel : ObservableObject
 {
+    private const string NewPostStatus = "填写文章的元数据，并实时预览文件名和 front matter。";
+
     private readonly ProjectContext _projectContext;
     private readonly PostSaveUseCase _saveUseCase;
     private readonly IAuthorRepository _authorRepository;
@@ -38,65 +40,65 @@ public sealed partial class PostPageViewModel : ObservableObject
     private bool _bodyDirty;
 
     [ObservableProperty]
-    private string _title = string.Empty;
+    public partial string Title { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private DateTimeOffset? _selectedDate;
+    public partial DateTimeOffset? SelectedDate { get; set; }
 
     [ObservableProperty]
-    private TimeSpan _selectedTime = DateTimeOffset.Now.TimeOfDay;
+    public partial TimeSpan SelectedTime { get; set; } = DateTimeOffset.Now.TimeOfDay;
 
     [ObservableProperty]
-    private string _selectedTimeZone = TimeZoneFormatter.Format(DateTimeOffset.Now.Offset);
+    public partial string SelectedTimeZone { get; set; } = TimeZoneFormatter.Format(DateTimeOffset.Now.Offset);
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasCategory1))]
-    private string _category1 = string.Empty;
+    public partial string Category1 { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _category2 = string.Empty;
+    public partial string Category2 { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _tags = string.Empty;
+    public partial string Tags { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _description = string.Empty;
+    public partial string Description { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _body = string.Empty;
+    public partial string Body { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _fileNamePreview = string.Empty;
+    public partial string FileNamePreview { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _frontMatterPreview = string.Empty;
+    public partial string FrontMatterPreview { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private bool _isBusy;
+    public partial bool IsBusy { get; set; }
 
     [ObservableProperty]
-    private string _pageTitle = "博文";
+    public partial string PageTitle { get; set; } = NewPostStatus;
 
     /// <summary>
     /// 导入正文时是否替换而非追加（FR-4.3：默认追加）。
     /// </summary>
     [ObservableProperty]
-    private bool _replaceBodyOnImport;
+    public partial bool ReplaceBodyOnImport { get; set; }
 
     /// <summary>
     /// 插入图片时统一的 alt 文本（可选，应用于本次所有图片）。
     /// </summary>
     [ObservableProperty]
-    private string _altText = string.Empty;
+    public partial string AltText { get; set; } = string.Empty;
 
     /// <summary>
     /// 是否正在调用 AI 提取关键字（FR-7.3）。
     /// </summary>
     [ObservableProperty]
-    private bool _isExtractingKeywords;
+    public partial bool IsExtractingKeywords { get; set; }
 
     [ObservableProperty]
-    private string _selectedAuthorsDisplay = "无作者";
+    public partial string SelectedAuthorsDisplay { get; set; } = "无作者";
 
     public ObservableCollection<AuthorOption> AvailableAuthors { get; } = new();
 

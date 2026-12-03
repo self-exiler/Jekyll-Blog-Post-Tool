@@ -9,7 +9,7 @@
     Loaded="OnLoaded"
     mc:Ignorable="d">
 
-    <Grid RowSpacing="24">
+    <Grid RowSpacing="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -21,13 +21,14 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock
-                VerticalAlignment="Center"
-                Style="{StaticResource TitleTextBlockStyle}"
-                Text="作者" />
+            <StackPanel Spacing="4">
+                <TextBlock Style="{StaticResource GalleryPageTitleStyle}" Text="作者" />
+                <TextBlock Style="{StaticResource GalleryDescriptionStyle}" Text="管理当前项目的 _data/authors.yml。" />
+            </StackPanel>
 
             <Button
                 Grid.Column="1"
+                VerticalAlignment="Center"
                 Command="{x:Bind ViewModel.AddAuthorCommand}"
                 Content="新增作者"
                 Style="{StaticResource AccentButtonStyle}" />
@@ -36,15 +37,9 @@
         <Grid
             Grid.Row="1"
             VerticalAlignment="Stretch"
-            ColumnSpacing="24"
-            ColumnDefinitions="280,*">
-            <Border
-                VerticalAlignment="Stretch"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="{ThemeResource ControlCornerRadius}"
-                Padding="16">
+            ColumnSpacing="16"
+            ColumnDefinitions="240,*">
+            <Border Style="{StaticResource GalleryCardStyle}">
                 <Grid RowSpacing="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -52,7 +47,7 @@
                     </Grid.RowDefinitions>
 
                     <TextBlock
-                        Style="{StaticResource BodyStrongTextBlockStyle}"
+                        Style="{StaticResource GallerySectionTitleStyle}"
                         Text="作者列表" />
 
                     <ListView
@@ -63,10 +58,10 @@
                             <DataTemplate x:DataType="domain:Author">
                                 <StackPanel Spacing="2">
                                     <TextBlock
-                                        FontWeight="SemiBold"
+                                        Style="{StaticResource BodyStrongTextBlockStyle}"
                                         Text="{x:Bind Id}" />
                                     <TextBlock
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Style="{StaticResource GalleryDescriptionStyle}"
                                         Text="{x:Bind Name}" />
                                 </StackPanel>
                             </DataTemplate>
@@ -75,14 +70,7 @@
                 </Grid>
             </Border>
 
-            <Border
-                Grid.Column="1"
-                VerticalAlignment="Stretch"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="{ThemeResource ControlCornerRadius}"
-                Padding="16">
+            <Border Grid.Column="1" Style="{StaticResource GalleryCardStyle}">
                 <Grid RowSpacing="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -90,40 +78,40 @@
                     </Grid.RowDefinitions>
 
                     <TextBlock
-                        Style="{StaticResource BodyStrongTextBlockStyle}"
+                        Style="{StaticResource GallerySectionTitleStyle}"
                         Text="作者信息" />
 
-                    <StackPanel
-                        Grid.Row="1"
-                        Spacing="16">
-                        <TextBox
-                            Header="id *"
-                            IsReadOnly="{x:Bind ViewModel.IsReadOnly, Mode=OneWay}"
-                            Text="{x:Bind ViewModel.Id, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        <TextBox
-                            Header="name *"
-                            Text="{x:Bind ViewModel.Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        <TextBox
-                            Header="twitter"
-                            Text="{x:Bind ViewModel.Twitter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                        <TextBox
-                            Header="url"
-                            Text="{x:Bind ViewModel.Url, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="12">
+                            <TextBox
+                                Header="id *"
+                                IsReadOnly="{x:Bind ViewModel.IsReadOnly, Mode=OneWay}"
+                                Text="{x:Bind ViewModel.Id, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox
+                                Header="name *"
+                                Text="{x:Bind ViewModel.Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox
+                                Header="twitter"
+                                Text="{x:Bind ViewModel.Twitter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox
+                                Header="url"
+                                Text="{x:Bind ViewModel.Url, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button
-                                Command="{x:Bind ViewModel.SaveAuthorCommand}"
-                                Content="保存"
-                                Style="{StaticResource AccentButtonStyle}" />
-                            <Button
-                                Command="{x:Bind ViewModel.CancelCommand}"
-                                Content="取消" />
-                            <Button
-                                Command="{x:Bind ViewModel.DeleteAuthorCommand}"
-                                Content="删除"
-                                IsEnabled="{x:Bind ViewModel.IsReadOnly, Mode=OneWay}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button
+                                    Command="{x:Bind ViewModel.SaveAuthorCommand}"
+                                    Content="保存"
+                                    Style="{StaticResource AccentButtonStyle}" />
+                                <Button
+                                    Command="{x:Bind ViewModel.CancelCommand}"
+                                    Content="取消" />
+                                <Button
+                                    Command="{x:Bind ViewModel.DeleteAuthorCommand}"
+                                    Content="删除"
+                                    IsEnabled="{x:Bind ViewModel.IsReadOnly, Mode=OneWay}" />
+                            </StackPanel>
                         </StackPanel>
-                    </StackPanel>
+                    </ScrollViewer>
                 </Grid>
             </Border>
         </Grid>

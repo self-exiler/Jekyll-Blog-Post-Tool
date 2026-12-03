@@ -14,6 +14,7 @@
 /// 与 .NET 版同源；含 16/24/32/48/64 五档，覆盖到 200% 缩放的 caption 与 taskbar。
 const APP_ICON: &[u8] = include_bytes!("../assets/AppIcon.ico");
 
+use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, CreateDIBSection, DeleteObject, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
@@ -24,6 +25,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, SendMessageW, HICON, ICONINFO, ICON_BIG, ICON_SMALL, SM_CXICON,
     SM_CXSMICON, SYSTEM_METRICS_INDEX, WM_SETICON,
 };
+use windows_core::Result as WinResult;
+use winui3::Microsoft::UI::Xaml::{Controls::ImageIconSource, Media::Imaging::BitmapImage};
+
+/// 标题栏的 XAML 图标直接从内嵌 PNG 读取，供未打包的可执行文件使用。
+pub fn title_bar_source() -> WinResult<ImageIconSource> {
+    let png = include_bytes!(
+        "../../../../src/JekyllPostTool.App/Assets/Square44x44Logo.targetsize-24_altform-unplated.png"
+    );
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(png)?;
+    writer.StoreAsync()?.join()?;
+    writer.DetachStream()?;
+    stream.Seek(0)?;
+
+    let bitmap = BitmapImage::new()?;
+    bitmap.SetSource(&stream)?;
+    let source = ImageIconSource::new()?;
+    source.SetImageSource(&bitmap)?;
+    Ok(source)
+}
 
 /// 标题栏小图标与任务栏大图在 100% 缩放下的兜底尺寸。
 const SMALL_PX: u32 = 16;

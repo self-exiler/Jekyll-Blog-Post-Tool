@@ -3,7 +3,7 @@
 //! 只用 TextBlock/Border/StackPanel/Grid 这些基础控件做「近似渲染」，替代 .NET 侧的
 //! `MarkdownTextBlock`（CommunityToolkit 控件不在 Rust 投影里）：标题走字号+字重、
 //! 粗斜体/删除线走 `Documents` 内联元素、链接用 `Hyperlink`+`NavigateUri`（点击由系统开浏览器）、
-//! 图片降级为灰色 `[图片]` 占位。渲染目标读通即可，不追求与 GitHub 渲染像素一致。
+//! 图片显示为 `[图片]` 占位。
 
 use windows::Foundation::Uri;
 use windows::UI::Text::{FontWeight, TextDecorations};
@@ -84,17 +84,12 @@ fn code_block(code: &str) -> WinResult<Border> {
     text.SetText(&widgets::hs(code))?;
     text.SetFontFamily(&widgets::mono_font()?)?;
 
-    let border = Border::new()?;
+    let border = widgets::card(&text)?;
     border.SetPadding(widgets::insets(10.0, 8.0, 10.0, 8.0))?;
-    border.SetCornerRadius(widgets::uniform_radius(6.0))?;
-    border.SetBackground(&widgets::card_fill()?)?;
-    border.SetBorderThickness(widgets::thickness(1.0))?;
-    border.SetBorderBrush(&widgets::card_stroke()?)?;
-    border.SetChild(&text)?;
     Ok(border)
 }
 
-/// 引用块：左侧 3px 蓝色竖条 + 子块纵向排布。
+/// 引用块：左侧 3px 强调色竖条 + 子块纵向排布。
 fn quote_block(children: &[Block], depth: u8) -> WinResult<Grid> {
     let inner = widgets::vstack(6.0)?;
     render(children, &inner)?;
@@ -102,7 +97,7 @@ fn quote_block(children: &[Block], depth: u8) -> WinResult<Grid> {
 
     let bar = Border::new()?;
     bar.SetWidth(3.0)?;
-    bar.SetBackground(&widgets::accent_fill()?)?;
+    widgets::style(&bar, "GalleryQuoteBarStyle")?;
 
     let grid = widgets::grid(&[], &[Length::Auto, Length::Star(1.0)])?;
     widgets::place(&bar, 0, 0)?;
@@ -177,7 +172,7 @@ fn table_block(rows: &[Vec<Vec<Inline>>]) -> WinResult<StackPanel> {
 fn rule() -> WinResult<Border> {
     let line = Border::new()?;
     line.SetHeight(1.0)?;
-    line.SetBackground(&widgets::card_stroke()?)?;
+    widgets::style(&line, "GalleryDividerStyle")?;
     widgets::margin(&line, widgets::insets(0.0, 6.0, 0.0, 6.0))?;
     Ok(line)
 }
@@ -187,9 +182,11 @@ fn rule() -> WinResult<Border> {
 fn fill_inlines(collection: &InlineCollection, inlines: &[Inline]) -> WinResult<()> {
     for inline in inlines {
         match inline {
-            Inline::Text(text) => collection.Append(&run(text, None, None)?)?,
+            Inline::Text(text) => collection.Append(&run(text)?)?,
             Inline::Code(text) => {
-                collection.Append(&run(text, Some(&widgets::mono_font()?), Some(&widgets::muted_fill()?))?)?;
+                let element = run(text)?;
+                element.SetFontFamily(&widgets::mono_font()?)?;
+                collection.Append(&element)?;
             }
             Inline::Break => collection.Append(&LineBreak::new()?)?,
             Inline::Bold(inner) => {
@@ -204,7 +201,7 @@ fn fill_inlines(collection: &InlineCollection, inlines: &[Inline]) -> WinResult<
             }
             Inline::Strike(inner) => {
                 // Span 不可激活构造，删除线按整段文本降级挂在一个 Run 上
-                let element = run(&md_render::plain_text(inner), None, None)?;
+                let element = run(&md_render::plain_text(inner))?;
                 element.SetTextDecorations(TextDecorations::Strikethrough)?;
                 collection.Append(&element)?;
             }
@@ -222,25 +219,15 @@ fn fill_inlines(collection: &InlineCollection, inlines: &[Inline]) -> WinResult<
                 } else {
                     format!("[图片: {alt}]")
                 };
-                collection.Append(&run(&label, None, Some(&widgets::muted_fill()?))?)?;
+                collection.Append(&run(&label)?)?;
             }
         }
     }
     Ok(())
 }
 
-fn run(
-    text: &str,
-    family: Option<&winui3::Microsoft::UI::Xaml::Media::FontFamily>,
-    foreground: Option<&winui3::Microsoft::UI::Xaml::Media::SolidColorBrush>,
-) -> WinResult<Run> {
+fn run(text: &str) -> WinResult<Run> {
     let element = Run::new()?;
     element.SetText(&widgets::hs(text))?;
-    if let Some(family) = family {
-        element.SetFontFamily(family)?;
-    }
-    if let Some(foreground) = foreground {
-        element.SetForeground(foreground)?;
-    }
     Ok(element)
 }

@@ -1,9 +1,6 @@
 //! 控件工厂：代码驱动 UI 的最小工具集（对偶 .NET 侧的 XAML 标记与样式）。
 //!
-//! 有意不做的事：winui3 投影里没有 `FrameworkElement::TryFindResource`，代码构建的控件树
-//! 拿不到主题资源字典，因此卡片底色/描边/次要文字色用固定 ARGB 常量——半透明灰在
-//! 深浅两套主题下都成立，代价是缺少主题切换时的精细还原。同理不套 `Style`
-//! （`AccentButtonStyle` 等），主按钮与次按钮外观一致，只靠排布区分。
+//! 布局由代码构建，颜色、字号和卡片样式由 WinUI 主题与 .NET 版共用的字典解析。
 //!
 //! 约定：凡是形参为 `Param<T>` 的工厂（`add`/`put`/`card`/`place`…）都按 **引用** 传子元素——
 //! windows-core 只为 `&U`（`U: CanInto<T>`）实现了 `Param`，接口类型没有按值的转换，
@@ -14,34 +11,36 @@
 #![allow(dead_code)]
 
 use windows::Foundation::{IReference, PropertyValue};
-use windows::UI::{Color, Text::FontWeight};
 use windows_core::{HSTRING, IInspectable, Interface, Param, Result as WinResult};
 
 use winui3::Microsoft::UI::Xaml::{
-    CornerRadius, FocusState, FrameworkElement, GridLength, GridUnitType, RoutedEventHandler,
-    TextAlignment, TextWrapping, Thickness, UIElement, VerticalAlignment, Visibility,
+    Application, FocusState, FrameworkElement, GridLength, GridUnitType, Markup::XamlReader,
+    ResourceDictionary, RoutedEventHandler, Style, TextAlignment, TextWrapping, Thickness,
+    UIElement, Visibility,
 };
 use winui3::Microsoft::UI::Xaml::Controls::{
     Border, Button, CheckBox, ColumnDefinition, ComboBox, Control, Grid, ListView, Orientation,
     Panel, PasswordBox, RadioButton, RowDefinition, ScrollBarVisibility, ScrollMode, ScrollViewer,
-    StackPanel, SelectionChangedEventHandler, TextBlock, TextBox, TextChangedEventHandler,
+    SelectionChangedEventHandler, StackPanel, TextBlock, TextBox, TextChangedEventHandler,
     ToggleSwitch,
 };
-use winui3::Microsoft::UI::Xaml::Media::{FontFamily, SolidColorBrush};
+use winui3::Microsoft::UI::Xaml::Media::FontFamily;
 
 use crate::markdown_edit::{Edit, Selection};
 
-/// 页标题字号（对偶 `TitleTextBlockStyle`）。
-pub const TITLE_SIZE: f64 = 24.0;
-/// 卡片小标题字号（对偶 `BodyStrongTextBlockStyle` 略放大）。
-pub const SECTION_SIZE: f64 = 16.0;
-/// 正文与控件字号：WinUI 默认值。
-pub const BODY_SIZE: f64 = 14.0;
-/// 次要说明文字字号。
-pub const MUTED_SIZE: f64 = 13.0;
+pub fn load_gallery_styles(resources: &ResourceDictionary) -> WinResult<()> {
+    let styles = include_str!("../../../../src/JekyllPostTool.App/Styles/Gallery.xaml");
+    let dictionary = XamlReader::Load(&hs(styles))?.cast::<ResourceDictionary>()?;
+    resources.MergedDictionaries()?.Append(&dictionary)
+}
 
-const NORMAL_WEIGHT: u16 = 400;
-const SEMIBOLD_WEIGHT: u16 = 600;
+pub fn style(element: &impl Interface, key: &str) -> WinResult<()> {
+    let style = Application::Current()?
+        .Resources()?
+        .Lookup(&boxed_str(key)?)?
+        .cast::<Style>()?;
+    element.cast::<FrameworkElement>()?.SetStyle(&style)
+}
 
 /// `&str` → `HSTRING`（投影里所有字符串属性都吃 `&HSTRING`）。
 pub fn hs(text: &str) -> HSTRING {
@@ -66,99 +65,42 @@ pub const fn insets(left: f64, top: f64, right: f64, bottom: f64) -> Thickness {
     }
 }
 
-pub const fn uniform_radius(radius: f64) -> CornerRadius {
-    CornerRadius {
-        TopLeft: radius,
-        TopRight: radius,
-        BottomRight: radius,
-        BottomLeft: radius,
-    }
-}
-
 /// 等宽字体（Markdown 正文与预览用），对偶 XAML 里的 `FontFamily="Consolas"`。
 pub fn mono_font() -> WinResult<FontFamily> {
     FontFamily::CreateInstanceWithName(&hs("Consolas"))
 }
 
-fn brush(color: Color) -> WinResult<SolidColorBrush> {
-    SolidColorBrush::CreateInstanceWithColor(color)
-}
-
-/// 卡片底色：8% 不透明度的中性灰。
-pub fn card_fill() -> WinResult<SolidColorBrush> {
-    brush(Color {
-        A: 0x14,
-        R: 0x80,
-        G: 0x80,
-        B: 0x80,
-    })
-}
-
-/// 卡片描边：12% 中性灰。
-pub fn card_stroke() -> WinResult<SolidColorBrush> {
-    brush(Color {
-        A: 0x1F,
-        R: 0x80,
-        G: 0x80,
-        B: 0x80,
-    })
-}
-
-/// 次要文字色。
-pub fn muted_fill() -> WinResult<SolidColorBrush> {
-    brush(Color {
-        A: 0xC8,
-        R: 0x9A,
-        G: 0x9A,
-        B: 0x9A,
-    })
-}
-
-/// 强调蓝（预览引用条），90% 不透明度在深浅主题下都可辨。
-pub fn accent_fill() -> WinResult<SolidColorBrush> {
-    brush(Color {
-        A: 0xE6,
-        R: 0x4C,
-        G: 0x9E,
-        B: 0xE8,
-    })
-}
-
 // ---------------------------------------------------------------- 文本
 
-fn text_at(text: &str, size: f64, weight: u16, muted: bool) -> WinResult<TextBlock> {
-    let block = TextBlock::new()?;
-    block.SetText(&hs(text))?;
-    block.SetFontSize(size)?;
-    block.SetFontWeight(FontWeight { Weight: weight })?;
-    block.SetTextWrapping(TextWrapping::Wrap)?;
-    if muted {
-        block.SetForeground(&muted_fill()?)?;
-    }
+pub fn styled_text(text: &str, key: &str) -> WinResult<TextBlock> {
+    let block = body_text(text)?;
+    style(&block, key)?;
     Ok(block)
 }
 
 pub fn title_text(text: &str) -> WinResult<TextBlock> {
-    text_at(text, TITLE_SIZE, SEMIBOLD_WEIGHT, false)
+    styled_text(text, "GalleryPageTitleStyle")
 }
 
 pub fn section_text(text: &str) -> WinResult<TextBlock> {
-    text_at(text, SECTION_SIZE, SEMIBOLD_WEIGHT, false)
+    styled_text(text, "GallerySectionTitleStyle")
 }
 
 pub fn body_text(text: &str) -> WinResult<TextBlock> {
-    text_at(text, BODY_SIZE, NORMAL_WEIGHT, false)
+    let block = TextBlock::new()?;
+    block.SetText(&hs(text))?;
+    block.SetTextWrapping(TextWrapping::Wrap)?;
+    Ok(block)
 }
 
 pub fn muted_text(text: &str) -> WinResult<TextBlock> {
-    text_at(text, MUTED_SIZE, NORMAL_WEIGHT, true)
+    styled_text(text, "GalleryDescriptionStyle")
 }
 
 /// 只读预览：等宽 + 左上对齐，长行不撑破布局。
 pub fn preview_text(text: &str) -> WinResult<TextBlock> {
-    let block = text_at(text, BODY_SIZE, NORMAL_WEIGHT, false)?;
+    let block = body_text(text)?;
     block.SetFontFamily(&mono_font()?)?;
-    block.SetVerticalAlignment(VerticalAlignment::Top)?;
     block.SetTextAlignment(TextAlignment::Left)?;
     Ok(block)
 }
@@ -303,25 +245,10 @@ pub fn scroll_viewer<P: Param<IInspectable>>(content: P) -> WinResult<ScrollView
     Ok(viewer)
 }
 
-/// 横向滚动的容器（对偶工具栏那台 `ScrollViewer`：横滚开、纵滚关、滚动条隐藏）。
-pub fn h_scroll_viewer<P: Param<IInspectable>>(content: P) -> WinResult<ScrollViewer> {
-    let viewer = ScrollViewer::new()?;
-    viewer.SetVerticalScrollMode(ScrollMode::Disabled)?;
-    viewer.SetVerticalScrollBarVisibility(ScrollBarVisibility::Disabled)?;
-    viewer.SetHorizontalScrollMode(ScrollMode::Auto)?;
-    viewer.SetHorizontalScrollBarVisibility(ScrollBarVisibility::Hidden)?;
-    viewer.SetContent(content)?;
-    Ok(viewer)
-}
-
-/// 卡片容器：圆角 + 半透明底 + 1px 描边 + 16 内边距。
+/// Gallery 内容卡片。
 pub fn card<P: Param<UIElement>>(content: P) -> WinResult<Border> {
     let border = Border::new()?;
-    border.SetPadding(thickness(16.0))?;
-    border.SetCornerRadius(uniform_radius(8.0))?;
-    border.SetBackground(&card_fill()?)?;
-    border.SetBorderThickness(thickness(1.0))?;
-    border.SetBorderBrush(&card_stroke()?)?;
+    style(&border, "GalleryCardStyle")?;
     border.SetChild(content)?;
     Ok(border)
 }
@@ -330,7 +257,13 @@ pub fn card<P: Param<UIElement>>(content: P) -> WinResult<Border> {
 
 pub fn button(label: &str) -> WinResult<Button> {
     let target = Button::new()?;
-    target.SetContent(&body_text(label)?)?;
+    target.SetContent(&boxed_str(label)?)?;
+    Ok(target)
+}
+
+pub fn accent_button(label: &str) -> WinResult<Button> {
+    let target = button(label)?;
+    style(&target, "AccentButtonStyle")?;
     Ok(target)
 }
 
@@ -374,7 +307,7 @@ where
 pub fn text_box(header: &str, value: &str) -> WinResult<TextBox> {
     let target = TextBox::new()?;
     if !header.is_empty() {
-        target.SetHeader(&body_text(header)?)?;
+        target.SetHeader(&boxed_str(header)?)?;
     }
     target.SetText(&hs(value))?;
     Ok(target)
@@ -417,13 +350,15 @@ pub fn placeholder(target: &TextBox, text: &str) -> WinResult<()> {
 }
 
 /// 正文编辑器：等宽、不换行、可回车，纵向滚动交给控件内建的 ScrollViewer。
-/// 对偶 `BodyTextBox`（`AcceptsReturn` + `TextWrapping="NoWrap"` + `MinHeight="240"`）。
+/// 对偶 `BodyTextBox`（`AcceptsReturn` + `TextWrapping="NoWrap"`）。
 pub fn body_editor(hint: &str) -> WinResult<TextBox> {
     let target = TextBox::new()?;
     target.SetAcceptsReturn(true)?;
     target.SetTextWrapping(TextWrapping::NoWrap)?;
     target.SetFontFamily(&mono_font()?)?;
-    target.SetMinHeight(240.0)?;
+    target.SetMinHeight(0.0)?;
+    ScrollViewer::SetHorizontalScrollBarVisibility2(&target, ScrollBarVisibility::Auto)?;
+    ScrollViewer::SetVerticalScrollBarVisibility2(&target, ScrollBarVisibility::Auto)?;
     placeholder(&target, hint)?;
     Ok(target)
 }
@@ -478,7 +413,7 @@ pub fn boxed_str(text: &str) -> WinResult<IInspectable> {
 /// 装箱勾选态。必须走 `PropertyValue::CreateBoolean`（combase 的标准装箱对象）：
 /// `Reference::new` 造的纯 Rust `IReference<bool>` 会被 XAML 属性系统拒绝，
 /// `SetIsChecked` 直接 E_FAIL（实测 WinAppSDK 2.5；错误消息指向 LimitedAccessFeatures，是误导）。
-fn bool_reference(checked: bool) -> WinResult<IReference<bool>> {
+pub fn bool_reference(checked: bool) -> WinResult<IReference<bool>> {
     PropertyValue::CreateBoolean(checked)?.cast::<IReference<bool>>()
 }
 
@@ -552,7 +487,7 @@ where
 pub fn password_box(header: &str) -> WinResult<PasswordBox> {
     let target = PasswordBox::new()?;
     if !header.is_empty() {
-        target.SetHeader(&body_text(header)?)?;
+        target.SetHeader(&boxed_str(header)?)?;
     }
     Ok(target)
 }
@@ -622,18 +557,6 @@ pub fn list_view() -> WinResult<ListView> {
     ListView::new()
 }
 
-/// 整体重写列表内容：文本项直接作为 item 塞进 `Items`（投影里没有 `DataTemplate` 可用，
-/// 也就不用 `ItemsSource`）。返回后选中项被清空，调用方按状态重新指定下标。
-pub fn fill_list(target: &ListView, texts: &[String]) -> WinResult<()> {
-    let items = target.Items()?;
-    items.Clear()?;
-    for text in texts {
-        let label = body_text(text)?;
-        items.Append(&label)?;
-    }
-    Ok(())
-}
-
 pub fn list_size(target: &ListView) -> usize {
     target.Items().ok().and_then(|items| items.Size().ok()).unwrap_or(0) as usize
 }
@@ -676,10 +599,6 @@ pub fn min_width<I: Interface + Clone>(element: &I, value: f64) -> WinResult<()>
 
 pub fn min_height<I: Interface + Clone>(element: &I, value: f64) -> WinResult<()> {
     element.clone().cast::<FrameworkElement>()?.SetMinHeight(value)
-}
-
-pub fn padding<C: Interface + Clone>(control: &C, value: Thickness) -> WinResult<()> {
-    control.clone().cast::<Control>()?.SetPadding(value)
 }
 
 pub fn visible<I: Interface + Clone>(element: &I, shown: bool) -> WinResult<()> {
@@ -733,19 +652,6 @@ mod tests {
                 Top: 2.0,
                 Right: 3.0,
                 Bottom: 4.0
-            }
-        );
-    }
-
-    #[test]
-    fn card_radius_is_uniform() {
-        assert_eq!(
-            uniform_radius(8.0),
-            CornerRadius {
-                TopLeft: 8.0,
-                TopRight: 8.0,
-                BottomRight: 8.0,
-                BottomLeft: 8.0
             }
         );
     }

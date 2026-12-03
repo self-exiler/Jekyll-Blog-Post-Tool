@@ -3,9 +3,7 @@
 //! 与 .NET 版的结构差异全部来自「代码构建 UI」：
 //! - `CalendarDatePicker` / `TimePicker` 在投影里能建但样式与本地化都要自己撑，
 //!   改成两个文本框（`YYYY-MM-DD` / `HH:mm`），解析规则在 `PostForm` 里；
-//! - `DropDownButton` + `Flyout` 里的作者多选，改成卡片内平铺的 `CheckBox` 列表，
-//!   下拉按钮上的 `SelectedAuthorsDisplay` 退化为列表下方的一行摘要；
-//! - `CommunityToolkit` 的 `SettingsCard` 换成 [`super::section`]（圆角卡片 + 小标题）；
+//! - 作者下拉框中的 `CheckBox` 直接由代码创建；
 //! - 宽窄布局仍按 **逻辑像素** 判定（`SizeChanged` + `WIDE_LAYOUT_MIN_WIDTH`），
 //!   改写的内容与原版 `NarrowLayout` 的三个 setter 一一对应。
 //!
@@ -17,34 +15,36 @@
 use std::sync::{Arc, Mutex};
 
 use jp_domain::authors::Author;
-use windows_core::{Interface, Param, Result as WinResult};
+use windows_core::{Interface, Result as WinResult};
 use winui3::Microsoft::UI::Dispatching::DispatcherQueueTimer;
 use winui3::Microsoft::UI::Xaml::Controls::{
-    Border, Button, CheckBox, ComboBox, ColumnDefinition, Grid, Page, StackPanel, TextBlock, TextBox,
+    Border, Button, CheckBox, ColumnDefinition, ComboBox, DropDownButton, Flyout, Grid, Page,
+    StackPanel, TextBlock, TextBox, ToolTipService,
 };
-use winui3::Microsoft::UI::Xaml::{FrameworkElement, UIElement};
+use winui3::Microsoft::UI::Xaml::{
+    Automation::AutomationProperties, FrameworkElement, HorizontalAlignment, TextTrimming,
+};
 
-use crate::actions::{PageState, Refresh, authors, held, post};
-use crate::runtime::{Debounce, restart_timer};
+use super::{
+    bind, on_size_changed, page_header, page_root, post_actions, refresh_of, section, state,
+    through, Length, PageHeader, PageLifecycle, PostActions, Slot, WIDE_LAYOUT_MIN_WIDTH,
+};
+use crate::actions::{authors, held, post, PageState, Refresh};
+use crate::runtime::{restart_timer, Debounce};
 use crate::services::Services;
 use crate::view_models::{AuthorOption, PostForm};
 use crate::widgets;
-use super::{
-    Length, PageHeader, PageLifecycle, PostActions, Slot, WIDE_LAYOUT_MIN_WIDTH, bind,
-    on_size_changed, page_header, post_actions, refresh_of, section, state, through,
-};
 
-/// 日期/时间/时区三格的最小宽度（对偶 `MinWidth="168"` / `"108"` / `ComboBox MinWidth="84"`）。
+/// 日期与时区跟随表单宽度，时间另起一行。
 const DATE_WIDTH: f64 = 168.0;
-const TIME_WIDTH: f64 = 108.0;
+const TIME_WIDTH: f64 = 242.0;
 const ZONE_WIDTH: f64 = 84.0;
 /// 预览防抖，与原版 `_previewTimer` 的 150 ms 一致。
 const PREVIEW_DEBOUNCE_MS: u64 = 150;
 /// 分栏比例（对偶 `Width="3*"` 与 `Width="2*"`）。
 const FORM_WEIGHT: f64 = 3.0;
 const PREVIEW_WEIGHT: f64 = 2.0;
-/// 分栏时列间距，窄窗时归零（对偶 `ColumnSpacing="24"` / setter `0`）。
-const COLUMN_SPACING: f64 = 24.0;
+const COLUMN_SPACING: f64 = 16.0;
 /// 卡片之间与外层行距（对偶 `StackPanel Spacing="16"` / `Grid RowSpacing="16"`）。
 const CARD_GAP: f64 = 16.0;
 /// 卡片内字段间距（对偶 `StackPanel Spacing="12"`）。
@@ -110,7 +110,7 @@ impl PageLifecycle for PostHeaderPage {
             move || post::extract_keywords(Arc::clone(&services), Arc::clone(&refresh))
         })?;
 
-        let root = assemble(&controls)?;
+        let root = page_root(&controls.header, &controls.content)?;
         observe_width(base, &controls)?;
         base.SetContent(&root)?;
 
@@ -168,13 +168,17 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
     let date = widgets::text_box("", "")?;
     widgets::placeholder(&date, "选择日期（YYYY-MM-DD）")?;
     widgets::min_width(&date, DATE_WIDTH)?;
+    AutomationProperties::SetName(&date, &widgets::hs("日期"))?;
 
     let time = widgets::text_box("", "")?;
     widgets::placeholder(&time, "HH:mm")?;
-    widgets::min_width(&time, TIME_WIDTH)?;
+    time.SetWidth(TIME_WIDTH)?;
+    time.SetHorizontalAlignment(HorizontalAlignment::Left)?;
+    AutomationProperties::SetName(&time, &widgets::hs("时间"))?;
 
     let zone = widgets::combo_box("", &form.time_zone_options(), form.time_zone_index())?;
     widgets::min_width(&zone, ZONE_WIDTH)?;
+    AutomationProperties::SetName(&zone, &widgets::hs("时区"))?;
 
     let category1 = widgets::text_box("主分类", &form.state.category1)?;
     let category2 = widgets::text_box("子分类", &form.state.category2)?;
@@ -182,21 +186,24 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
 
     let tags = widgets::text_box("", &form.state.tags)?;
     widgets::placeholder(&tags, "用空格分隔多个标签")?;
+    AutomationProperties::SetName(&tags, &widgets::hs("标签"))?;
     let extract = widgets::button("AI 提取关键字")?;
 
     let authors_panel = widgets::vstack(4.0)?;
-    let authors_summary = widgets::muted_text(&form.authors_display())?;
+    let authors_summary = widgets::body_text(&form.authors_display())?;
     let description = widgets::description_box("", &form.state.description)?;
+    AutomationProperties::SetName(&description, &widgets::hs("描述"))?;
 
     let file_name = widgets::preview_text(&form.file_name_preview)?;
+    widgets::selectable(&file_name, true)?;
     let front_matter = widgets::preview_text(&form.front_matter_preview)?;
     widgets::selectable(&front_matter, true)?;
 
     let preview_panel = widgets::vstack(CARD_GAP)?;
-    widgets::add(&preview_panel, &titled_card("文件名预览", &file_name)?)?;
+    widgets::add(&preview_panel, &section("文件名预览", &file_name)?)?;
     widgets::add(
         &preview_panel,
-        &titled_card("front matter 预览", &front_matter)?,
+        &section("front matter 预览", &front_matter)?,
     )?;
 
     let content = widgets::grid(&[Length::Auto, Length::Auto], &[])?;
@@ -207,17 +214,24 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
 
     let forms = widgets::vstack(CARD_GAP)?;
     widgets::add(&forms, &basic_card(&title, &date, &time, &zone)?)?;
-    widgets::add(&forms, &stacked_card("分类", &[&category1, &category2], 8.0)?)?;
+    widgets::add(
+        &forms,
+        &stacked_card("分类", &[&category1, &category2], 8.0)?,
+    )?;
     widgets::add(&forms, &tags_card(&tags, &extract)?)?;
     widgets::add(&forms, &authors_card(&authors_panel, &authors_summary)?)?;
-    widgets::add(&forms, &titled_card("描述", &description)?)?;
+    widgets::add(&forms, &section("描述", &description)?)?;
     widgets::place(&forms, 0, 0)?;
     widgets::put(&content, &forms)?;
     widgets::place(&preview_panel, 0, 1)?;
     widgets::put(&content, &preview_panel)?;
 
     let commands = post_actions(Arc::clone(services), Arc::clone(actions_refresh))?;
-    let header = page_header(&form.page_title, Some(&commands.root))?;
+    let header = page_header("博文头信息", &form.page_title, Some(&commands.root))?;
+    header.description.SetMaxLines(1)?;
+    header
+        .description
+        .SetTextTrimming(TextTrimming::CharacterEllipsis)?;
 
     Ok(Controls {
         header,
@@ -243,20 +257,13 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
     })
 }
 
-/// 单个控件的卡片（[`super::section`] 的内容参数要求是面板）。
-fn titled_card<P: Param<UIElement>>(title: &str, control: P) -> WinResult<Border> {
-    let panel = widgets::vstack(0.0)?;
-    widgets::add(&panel, control)?;
-    section(title, "", &panel)
-}
-
 /// 竖排若干输入框的卡片。
 fn stacked_card(title: &str, controls: &[&TextBox], spacing: f64) -> WinResult<Border> {
     let panel = widgets::vstack(spacing)?;
     for control in controls {
         widgets::add(&panel, *control)?;
     }
-    section(title, "", &panel)
+    section(title, &panel)
 }
 
 /// 标签卡：输入框 + 紧随其后的 `AI 提取关键字`（对偶原版同排的两颗元素）。
@@ -264,48 +271,44 @@ fn tags_card(tags: &TextBox, extract: &Button) -> WinResult<Border> {
     let panel = widgets::vstack(8.0)?;
     widgets::add(&panel, tags)?;
     widgets::add(&panel, extract)?;
-    section("标签", "", &panel)
+    section("标签", &panel)
 }
 
-fn basic_card(title: &TextBox, date: &TextBox, time: &TextBox, zone: &ComboBox) -> WinResult<Border> {
-    // 对偶 `ColumnDefinitions="*,Auto,Auto"`：日期占满剩余宽度，时间与时区贴右
-    let row = widgets::grid(&[], &[Length::Star(1.0), Length::Auto, Length::Auto])?;
+fn basic_card(
+    title: &TextBox,
+    date: &TextBox,
+    time: &TextBox,
+    zone: &ComboBox,
+) -> WinResult<Border> {
+    let row = widgets::grid(
+        &[Length::Auto, Length::Auto],
+        &[Length::Star(1.0), Length::Auto],
+    )?;
     row.SetColumnSpacing(8.0)?;
-    widgets::place(date, 0, 0)?;
+    row.SetRowSpacing(8.0)?;
     widgets::put(&row, date)?;
-    widgets::place(time, 0, 1)?;
+    widgets::place(time, 1, 0)?;
+    Grid::SetColumnSpan(time, 2)?;
     widgets::put(&row, time)?;
-    widgets::place(zone, 0, 2)?;
+    widgets::place(zone, 0, 1)?;
     widgets::put(&row, zone)?;
 
     let panel = widgets::vstack(FIELD_SPACING)?;
     widgets::add(&panel, title)?;
     widgets::add(&panel, &row)?;
-    section("基本信息", "", &panel)
+    section("基本信息", &panel)
 }
 
 fn authors_card(panel: &StackPanel, summary: &TextBlock) -> WinResult<Border> {
-    let outer = widgets::vstack(8.0)?;
-    widgets::add(&outer, panel)?;
-    widgets::add(&outer, summary)?;
-    section(
-        "作者",
-        "勾选本条博文的作者，候选来自项目根目录的 `authors.yml`。",
-        &outer,
-    )
-}
-
-/// 外层两行（页头 + 滚动内容），对偶原版 `Grid RowSpacing="16"`。
-fn assemble(controls: &Controls) -> WinResult<Grid> {
-    let root = widgets::grid(&[Length::Auto, Length::Star(1.0)], &[])?;
-    root.SetRowSpacing(16.0)?;
-    widgets::place(&controls.header.root, 0, 0)?;
-    widgets::put(&root, &controls.header.root)?;
-
-    let viewer = widgets::scroll_viewer(&controls.content)?;
-    widgets::place(&viewer, 1, 0)?;
-    widgets::put(&root, &viewer)?;
-    Ok(root)
+    let options = widgets::scroll_viewer(panel)?;
+    options.SetMinWidth(240.0)?;
+    options.SetMaxHeight(320.0)?;
+    let flyout = Flyout::new()?;
+    flyout.SetContent(&options)?;
+    let button = DropDownButton::new()?;
+    button.SetContent(summary)?;
+    button.SetFlyout(&flyout)?;
+    section("作者", &button)
 }
 
 // ---------------------------------------------------------------- 事件接线
@@ -397,7 +400,9 @@ fn apply_width(controls: &Controls, width: f64) -> WinResult<()> {
             Length::Pixel(0.0)
         },
     )?;
-    controls.content.SetColumnSpacing(if wide { COLUMN_SPACING } else { 0.0 })?;
+    controls
+        .content
+        .SetColumnSpacing(if wide { COLUMN_SPACING } else { 0.0 })?;
     widgets::place(
         &controls.preview_panel,
         if wide { 0 } else { 1 },
@@ -419,7 +424,10 @@ fn push_to_controls(
 ) {
     let form = services.form();
 
-    let _ = widgets::set_block_text(&controls.header.title, &form.page_title);
+    let status = &controls.header.description;
+    let _ = widgets::set_block_text(status, &form.page_title);
+    let _ = widgets::boxed_str(&form.page_title)
+        .and_then(|tip| ToolTipService::SetToolTip(status, &tip));
     let _ = widgets::set_value(&controls.title, &form.state.title);
     let _ = widgets::set_value(&controls.date, &form.date_text());
     let _ = widgets::set_value(&controls.time, &form.time_text());
@@ -436,7 +444,12 @@ fn push_to_controls(
 
     set_preview(&form, controls);
     let _ = widgets::set_block_text(&controls.authors_summary, &form.authors_display());
-    let _ = sync_authors(controls, &held(candidates), &form.selected_author_ids, timer);
+    let _ = sync_authors(
+        controls,
+        &held(candidates),
+        &form.selected_author_ids,
+        timer,
+    );
 }
 
 fn push_preview(controls: &Controls) {

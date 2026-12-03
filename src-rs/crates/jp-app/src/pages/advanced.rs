@@ -5,21 +5,18 @@
 
 use std::sync::Arc;
 
-use windows_core::{Param, Result as WinResult};
-use winui3::Microsoft::UI::Xaml::Controls::{Page, PasswordBox, StackPanel, TextBox};
-use winui3::Microsoft::UI::Xaml::UIElement;
+use windows_core::Result as WinResult;
+use winui3::Microsoft::UI::Xaml::{
+    Controls::{Expander, Page, PasswordBox, StackPanel, Symbol, SymbolIcon, TextBox},
+    HorizontalAlignment, VerticalAlignment,
+};
 
+use super::{page_header, page_root, refresh_of, state, PageLifecycle};
 use crate::actions::settings;
-use crate::actions::{PageState, Refresh, held};
+use crate::actions::{held, PageState, Refresh};
 use crate::services::Services;
 use crate::view_models::AiForm;
 use crate::widgets;
-use super::{PageLifecycle, page_header, page_root, refresh_of, section, state};
-
-const BASE_URL_HINT: &str = "如 https://api.openai.com/v1";
-const API_KEY_HINT: &str = "以 Bearer 令牌发送";
-const MODEL_HINT: &str = "如 gpt-4o-mini";
-const FIELD_MIN_WIDTH: f64 = 320.0;
 
 #[derive(Default)]
 pub struct AdvancedPage;
@@ -35,9 +32,9 @@ impl PageLifecycle for AdvancedPage {
         let api_key = widgets::password_box("API Key")?;
         let model = widgets::text_box("模型", "")?;
 
-        widgets::min_width(&base_url, FIELD_MIN_WIDTH)?;
-        widgets::min_width(&api_key, FIELD_MIN_WIDTH)?;
-        widgets::min_width(&model, FIELD_MIN_WIDTH)?;
+        widgets::placeholder(&base_url, "https://api.openai.com/v1")?;
+        api_key.SetPlaceholderText(&widgets::hs("以 Bearer 令牌发送"))?;
+        widgets::placeholder(&model, "gpt-4o-mini")?;
 
         let refresh = refresh_of({
             let (base_url, api_key, model) = (base_url.clone(), api_key.clone(), model.clone());
@@ -51,24 +48,38 @@ impl PageLifecycle for AdvancedPage {
         pull(&model, &form, |field, value| field.model = value)?;
 
         let content = widgets::vstack(12.0)?;
-        widgets::add(&content, &annotated(BASE_URL_HINT, &base_url)?)?;
-        widgets::add(&content, &annotated(API_KEY_HINT, &api_key)?)?;
-        widgets::add(&content, &annotated(MODEL_HINT, &model)?)?;
+        content.SetWidth(480.0)?;
+        content.SetHorizontalAlignment(HorizontalAlignment::Left)?;
+        widgets::add(&content, &base_url)?;
+        widgets::add(&content, &api_key)?;
+        widgets::add(&content, &model)?;
         widgets::add(&content, &action_row(&services, &form, &refresh)?)?;
 
-        let body = widgets::vstack(12.0)?;
+        let summary = widgets::vstack(4.0)?;
+        widgets::add(&summary, &widgets::section_text("AI 设置")?)?;
+        widgets::add(&summary, &widgets::muted_text("配置 OpenAI 兼容 API。")?)?;
+        let heading = widgets::hstack(12.0)?;
         widgets::add(
-            &body,
-            &section(
-                "AI 设置",
-                "配置 OpenAI 兼容 API，用于在博文页 AI 提取关键字。",
-                &content,
-            )?,
+            &heading,
+            &SymbolIcon::CreateInstanceWithSymbol(Symbol::Setting)?,
         )?;
+        widgets::add(&heading, &summary)?;
 
-        base.SetContent(&page_root(page_header("高级功能", None)?, &body)?)?;
+        let expander = Expander::new()?;
+        expander.SetHorizontalAlignment(HorizontalAlignment::Stretch)?;
+        expander.SetHorizontalContentAlignment(HorizontalAlignment::Stretch)?;
+        expander.SetVerticalAlignment(VerticalAlignment::Top)?;
+        expander.SetHeader(&heading)?;
+        expander.SetContent(&content)?;
+        expander.SetIsExpanded(true)?;
+        let header = page_header("高级功能", "管理用于博文标签提取的 AI 服务。", None)?;
+        base.SetContent(&page_root(&header, &expander)?)?;
 
-        settings::load(Arc::clone(&services), Arc::clone(&form), Arc::clone(&refresh));
+        settings::load(
+            Arc::clone(&services),
+            Arc::clone(&form),
+            Arc::clone(&refresh),
+        );
         Ok(())
     }
 }
@@ -112,25 +123,23 @@ where
     })
 }
 
-/// 「控件 + 下方灰色说明」的一格表单，对偶 `SettingsCard` 的 Header/Description 排布。
-fn annotated<P: Param<UIElement>>(hint: &str, control: P) -> WinResult<StackPanel> {
-    let row = widgets::vstack(2.0)?;
-    widgets::add(&row, control)?;
-    if !hint.is_empty() {
-        widgets::add(&row, &widgets::muted_text(hint)?)?;
-    }
-    Ok(row)
-}
-
-fn action_row(services: &Arc<Services>, form: &PageState<AiForm>, refresh: &Refresh) -> WinResult<StackPanel> {
+fn action_row(
+    services: &Arc<Services>,
+    form: &PageState<AiForm>,
+    refresh: &Refresh,
+) -> WinResult<StackPanel> {
     let row = widgets::hstack(8.0)?;
 
-    let save = widgets::button("保存")?;
+    let save = widgets::accent_button("保存")?;
     let save_services = Arc::clone(services);
     let save_form = Arc::clone(form);
     let save_refresh = Arc::clone(refresh);
     widgets::on_click(&save, move || {
-        settings::save(Arc::clone(&save_services), Arc::clone(&save_form), Arc::clone(&save_refresh));
+        settings::save(
+            Arc::clone(&save_services),
+            Arc::clone(&save_form),
+            Arc::clone(&save_refresh),
+        );
     })?;
 
     let clear = widgets::button("清空")?;
@@ -138,7 +147,11 @@ fn action_row(services: &Arc<Services>, form: &PageState<AiForm>, refresh: &Refr
     let clear_form = Arc::clone(form);
     let clear_refresh = Arc::clone(refresh);
     widgets::on_click(&clear, move || {
-        settings::clear(Arc::clone(&clear_services), Arc::clone(&clear_form), Arc::clone(&clear_refresh));
+        settings::clear(
+            Arc::clone(&clear_services),
+            Arc::clone(&clear_form),
+            Arc::clone(&clear_refresh),
+        );
     })?;
 
     widgets::add(&row, &save)?;

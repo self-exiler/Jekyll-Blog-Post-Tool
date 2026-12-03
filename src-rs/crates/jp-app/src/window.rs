@@ -1,22 +1,18 @@
 //! 窗口装配：Mica 背景、标题、尺寸与启动位置（对应 `MainWindow.xaml(.cs)`）。
 //!
-//! 与原 XAML 版的两处有意差异，均在 README 说明：
-//! 1. 保留系统标题栏，不做 `ExtendsContentIntoTitleBar` + 自定义 `TitleBar`——
-//!    代码驱动 UI 需额外自绘可拖拽区与 caption 按钮命中区，收益不抵风险；
-//! 2. 图标不走 `AppWindow.SetIcon("Assets/AppIcon.ico")`（依赖打包资源的相对 URI 解析），
-//!    改为把同源转换出的 DIB .ico 编进 exe、`WM_SETICON` 挂到窗口，见 [`crate::icon`]。
+//! 使用 WinUI `TitleBar` 处理标题栏和系统按钮；任务栏图标经 `WM_SETICON` 挂到窗口。
 
-use windows::Graphics::{PointInt32, SizeInt32};
+use crate::icon;
+use windows::Graphics::{RectInt32, SizeInt32};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-use crate::icon;
-use windows_core::{HSTRING, Interface, Result as WinResult};
-use winui3::Microsoft::UI::Windowing::{AppWindow, OverlappedPresenter};
+use windows_core::{Interface, Result as WinResult, HSTRING};
+use winui3::Microsoft::UI::Windowing::{AppWindow, OverlappedPresenter, TitleBarHeightOption};
+use winui3::Microsoft::UI::Xaml::Controls::TitleBar;
 use winui3::Microsoft::UI::Xaml::Media::MicaBackdrop;
 use winui3::Microsoft::UI::Xaml::Window;
 
@@ -67,15 +63,19 @@ pub fn decide_placement(window: Rect, work_area: Rect, dpi_scale: f32) -> Placem
     if overlaps {
         Placement::Visible { scale: dpi_scale }
     } else {
-        Placement::OffScreen { reset_scale_to: 1.0 }
+        Placement::OffScreen {
+            reset_scale_to: 1.0,
+        }
     }
 }
 
-/// 在工作区内水平居中，顶部留出工作区高度的 10%（比严格垂直居中更顺手）。
+/// 在工作区内水平居中，顶部最多留出 10%，确保底部的导航项可见。
 pub fn centered(window: Rect, work_area: Rect) -> (i32, i32) {
     let width = (window.right - window.left).max(1.0);
+    let height = (window.bottom - window.top).max(1.0);
+    let work_height = (work_area.bottom - work_area.top).max(0.0);
     let left = work_area.left + ((work_area.right - work_area.left - width) / 2.0).max(0.0);
-    let top = work_area.top + ((work_area.bottom - work_area.top) * 0.1).max(0.0);
+    let top = work_area.top + (work_height * 0.1).min((work_height - height).max(0.0));
     (left as i32, top as i32)
 }
 
@@ -87,70 +87,85 @@ pub const fn dpi_scale_of(dpi: u32) -> f32 {
     }
 }
 
-/// 装配窗口：标题 → 设计尺寸 → 居中 → 最小尺寸 → Mica。
-pub fn configure(window: &Window, title: &str) -> WinResult<()> {
-    window.SetTitle(&HSTRING::from(title))?;
+pub fn configure(window: &Window, title_bar: &TitleBar, title: &str) -> WinResult<()> {
+    let title = HSTRING::from(title);
+    window.SetTitle(&title)?;
+    title_bar.SetTitle(&title)?;
+    title_bar.SetMinHeight(48.0)?;
+    title_bar.SetIconSource(&icon::title_bar_source()?)?;
+    window.SetExtendsContentIntoTitleBar(true)?;
+    window.SetTitleBar(title_bar)?;
 
     let app_window = window.AppWindow()?;
+    app_window
+        .TitleBar()?
+        .SetPreferredHeightOption(TitleBarHeightOption::Tall)?;
     let hwnd = window_hwnd(&app_window)?;
     let dpi = unsafe { GetDpiForWindow(hwnd) };
-    let scale = dpi_scale_of(dpi);
-    app_window.Resize(size_at_scale(scale))?;
-
-    let scale = center_on_first_show(&app_window, hwnd, scale)?;
-    set_minimum_size(&app_window, scale)?;
+    let work_area = work_area_of(hwnd);
+    let scale = center_on_first_show(&app_window, hwnd, dpi_scale_of(dpi), work_area)?;
+    set_minimum_size(&app_window, scale, work_area)?;
 
     // 旧版 Windows 不支持 Mica：失败属正常降级，保留主题底色
     let _ = apply_mica(window);
-    use_dark_title_bar(hwnd);
     icon::apply(hwnd, dpi.max(96));
     Ok(())
 }
 
-/// 标题栏走深色：正文配色是钉死的深色，亮色 caption 会形成断层。
-/// 属性写失败（异常老的系统）只是回到亮标题栏，不影响功能。
-fn use_dark_title_bar(hwnd: HWND) {
-    let enabled: i32 = 1;
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            core::ptr::from_ref(&enabled).cast(),
-            core::mem::size_of_val(&enabled) as u32,
-        );
-    }
-}
-
 /// 首次显示时居中；若窗口整个在可视区外，按 100% 缩放重排到最近显示器。
 /// 返回最终生效的缩放，最小尺寸要按同一比例换算。
-fn center_on_first_show(app_window: &AppWindow, hwnd: HWND, scale: f32) -> WinResult<f32> {
-    let work_area = work_area_of(hwnd);
-    let mut window_rect = window_rect_of(hwnd);
-
-    let scale = match decide_placement(window_rect, work_area, scale) {
+fn center_on_first_show(
+    app_window: &AppWindow,
+    hwnd: HWND,
+    scale: f32,
+    work_area: Rect,
+) -> WinResult<f32> {
+    let scale = match decide_placement(window_rect_of(hwnd), work_area, scale) {
         Placement::Visible { scale } => scale,
-        Placement::OffScreen { reset_scale_to } => {
-            // 复位到设计尺寸后重新量一次，再按 100% 缩放摆放
-            app_window.Resize(size_at_scale(reset_scale_to))?;
-            window_rect = window_rect_of(hwnd);
-            reset_scale_to
-        }
+        Placement::OffScreen { reset_scale_to } => reset_scale_to,
     };
-
-    let (left, top) = centered(window_rect, work_area);
-    app_window.Move(PointInt32 { X: left, Y: top })?;
+    let size = fit_to_work_area(size_at_scale(scale), work_area);
+    let (left, top) = centered(
+        Rect {
+            right: size.Width as f32,
+            bottom: size.Height as f32,
+            ..Rect::default()
+        },
+        work_area,
+    );
+    app_window.MoveAndResize(RectInt32 {
+        X: left,
+        Y: top,
+        Width: size.Width,
+        Height: size.Height,
+    })?;
     Ok(scale)
 }
 
 /// `AppWindow.Resize` 收物理像素；`OverlappedPresenter` 的最小尺寸同样是物理像素。
-fn set_minimum_size(app_window: &AppWindow, scale: f32) -> WinResult<()> {
+fn set_minimum_size(app_window: &AppWindow, scale: f32, work_area: Rect) -> WinResult<()> {
     let presenter = app_window.Presenter()?.cast::<OverlappedPresenter>()?;
-    presenter.SetPreferredMinimumWidth(&boxed_int((MIN_WIDTH * scale) as i32)?)?;
-    presenter.SetPreferredMinimumHeight(&boxed_int((MIN_HEIGHT * scale) as i32)?)
+    let size = fit_to_work_area(
+        SizeInt32 {
+            Width: (MIN_WIDTH * scale) as i32,
+            Height: (MIN_HEIGHT * scale) as i32,
+        },
+        work_area,
+    );
+    presenter.SetPreferredMinimumWidth(&boxed_int(size.Width)?)?;
+    presenter.SetPreferredMinimumHeight(&boxed_int(size.Height)?)
+}
+
+fn fit_to_work_area(size: SizeInt32, work_area: Rect) -> SizeInt32 {
+    SizeInt32 {
+        Width: size.Width.min((work_area.right - work_area.left) as i32),
+        Height: size.Height.min((work_area.bottom - work_area.top) as i32),
+    }
 }
 
 fn boxed_int(value: i32) -> WinResult<windows::Foundation::IReference<i32>> {
-    windows::Foundation::PropertyValue::CreateInt32(value)?.cast::<windows::Foundation::IReference<i32>>()
+    windows::Foundation::PropertyValue::CreateInt32(value)?
+        .cast::<windows::Foundation::IReference<i32>>()
 }
 
 const fn size_at_scale(scale: f32) -> SizeInt32 {
@@ -251,7 +266,12 @@ mod tests {
             rect(0.0, 0.0, 1920.0, 1040.0),
             1.5,
         );
-        assert_eq!(placement, Placement::OffScreen { reset_scale_to: 1.0 });
+        assert_eq!(
+            placement,
+            Placement::OffScreen {
+                reset_scale_to: 1.0
+            }
+        );
     }
 
     #[test]
@@ -262,12 +282,24 @@ mod tests {
 
     #[test]
     fn centering_clamps_to_work_area_and_offsets_top() {
-        let (left, top) = centered(rect(0.0, 0.0, 1200.0, 800.0), rect(0.0, 0.0, 1920.0, 1040.0));
+        let (left, top) = centered(
+            rect(0.0, 0.0, 1200.0, 800.0),
+            rect(0.0, 0.0, 1920.0, 1040.0),
+        );
         assert_eq!((left, top), (360, 104));
 
         // 比工作区还宽时不往负方向跑
-        let (left, _) = centered(rect(0.0, 0.0, 2400.0, 900.0), rect(0.0, 0.0, 1920.0, 1040.0));
+        let (left, _) = centered(
+            rect(0.0, 0.0, 2400.0, 900.0),
+            rect(0.0, 0.0, 1920.0, 1040.0),
+        );
         assert_eq!(left, 0);
+
+        let (_, top) = centered(
+            rect(0.0, 0.0, 1500.0, 1000.0),
+            rect(0.0, 20.0, 1920.0, 1040.0),
+        );
+        assert_eq!(top, 40);
     }
 
     #[test]
@@ -286,6 +318,13 @@ mod tests {
                 Height: 1200
             }
         );
+        assert_eq!(
+            fit_to_work_area(size_at_scale(1.5), rect(0.0, 0.0, 1600.0, 1040.0)),
+            SizeInt32 {
+                Width: 1600,
+                Height: 1040
+            }
+        );
     }
 
     #[test]
@@ -296,6 +335,14 @@ mod tests {
             right: 1920,
             bottom: 1040,
         });
-        assert_eq!(rect, Rect { left: 0.0, top: 0.0, right: 1920.0, bottom: 1040.0 });
+        assert_eq!(
+            rect,
+            Rect {
+                left: 0.0,
+                top: 0.0,
+                right: 1920.0,
+                bottom: 1040.0
+            }
+        );
     }
 }

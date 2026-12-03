@@ -15,7 +15,7 @@ public sealed partial class PostPageViewModel
     {
         _originalFilePath = null;
         _originalContentHash = null;
-        PageTitle = "博文";
+        PageTitle = NewPostStatus;
 
         // FR-3.1：新建时 date 为空，不预填默认值
         ApplyFormState(PostFormState.Empty(DateTimeOffset.Now));
@@ -144,7 +144,7 @@ public sealed partial class PostPageViewModel
         _originalContentHash = await _saveUseCase.GetContentHashAsync(result.FilePath!);
         // 走到这里说明正文已按本次保存的口径落盘，脏态归零
         _bodyDirty = false;
-        PageTitle = $"博文 - {Path.GetFileName(result.FilePath)}";
+        PageTitle = $"当前文件：{Path.GetFileName(result.FilePath)}";
         NotifyPostFileChanged();
 
         await _dialogService.ShowInfoAsync("保存成功", $"博文已保存到 {Path.GetRelativePath(project.Path, result.FilePath!)}");
@@ -196,7 +196,7 @@ public sealed partial class PostPageViewModel
         _originalFilePath = loaded.Post.FilePath;
         // 单次读盘：展示内容与基线哈希同源，杜绝双重读取之间的竞态
         _originalContentHash = loaded.ContentHash;
-        PageTitle = $"博文 - {loaded.Post.FileName}";
+        PageTitle = $"当前文件：{loaded.Post.FileName}";
 
         await ApplyFormStateAndRefreshAuthorsAsync(
             PostFormState.FromFrontMatter(loaded.Post.FrontMatter),

@@ -1,26 +1,18 @@
 //! 应用外壳：对偶 `App.xaml.cs` 的手写组合根与 `MainPage.xaml(.cs)` 的 NavigationView 导航。
 //!
-//! 与 XAML 版的三处有意差异，均见 `src-rs/README.md`：
-//! 1. 导航项不放图标——`Icon` 要 `Symbol`/`FontIcon` 加主题字体，代码构建只能填字形码，
-//!    收益不抵噪音，留空；
-//! 2. 不用 `Tag`，也不设 `x:Name`：`Tag` 得再包一层 `IInspectable`，`Name`（即
-//!    `IFrameworkElement::Name`）会把项登记进 namescope，非 ASCII 名还有校验风险。
-//!    改为**比对项本身**——我们把 `NavigationViewItem` 直接放进 `MenuItems`，
-//!    `InvokedItemContainer()` 回吐的就是那五颗项（对偶 `Tag` 的查表作用）。
-//!    注意不用 `InvokedItem()`：WinUI 3 里它回吐的是项的 `Content`，不是项本身；
-//! 3. 标题栏文案取产品名，原版字面量是程序集名 `JekyllPostTool.App`。
-
 use windows::Foundation::TypedEventHandler;
-use windows_core::{Error, HSTRING, Interface, Result as WinResult};
+use windows_core::{Error, IInspectable, Interface, Ref, Result as WinResult, HSTRING};
 
-use winui3::Microsoft::UI::Xaml::{
-    Application, LaunchActivatedEventArgs, Markup::IXamlType, Window,
-};
 use winui3::Microsoft::UI::Xaml::Controls::{
     Frame, NavigationView, NavigationViewBackButtonVisible, NavigationViewItem,
-    NavigationViewItemInvokedEventArgs, NavigationViewPaneDisplayMode, XamlControlsResources,
+    NavigationViewItemHeader, NavigationViewPaneDisplayMode,
+    NavigationViewSelectionChangedEventArgs, Symbol, SymbolIcon, TitleBar, XamlControlsResources,
 };
-use winui3::{XamlAppOverrides, XamlCustomType, xaml_typename};
+use winui3::Microsoft::UI::Xaml::{
+    Application, LaunchActivatedEventArgs, Markup::IXamlType, Navigation::NavigatedEventHandler,
+    Window,
+};
+use winui3::{xaml_typename, XamlAppOverrides, XamlCustomType};
 
 use crate::pages::{
     advanced::AdvancedPage, authors::AuthorsPage, post_body::PostBodyPage,
@@ -35,17 +27,16 @@ const POST_HEADER_PAGE: &str = "PostHeaderPage";
 const POST_BODY_PAGE: &str = "PostBodyPage";
 const ADVANCED_PAGE: &str = "AdvancedPage";
 
-/// 导航项：标签 → 页面（对偶 `MainPage.xaml` 的五颗 `NavigationViewItem` 与其 `Tag`）。
-const NAV_ITEMS: [(&str, &str); 5] = [
-    ("项目", PROJECT_PAGE),
-    ("作者", AUTHORS_PAGE),
-    ("博文头信息", POST_HEADER_PAGE),
-    ("博文正文", POST_BODY_PAGE),
-    ("高级功能", ADVANCED_PAGE),
+const NAV_ITEMS: [(&str, &str, Symbol); 5] = [
+    ("项目", PROJECT_PAGE, Symbol::Folder),
+    ("作者", AUTHORS_PAGE, Symbol::Contact),
+    ("博文头信息", POST_HEADER_PAGE, Symbol::Edit),
+    ("博文正文", POST_BODY_PAGE, Symbol::Document),
+    ("高级功能", ADVANCED_PAGE, Symbol::Setting),
 ];
 
-/// 导航面板宽度（对偶 `OpenPaneLength="280"`）。
-const PANE_WIDTH: f64 = 280.0;
+const PANE_WIDTH: f64 = 240.0;
+const EXPANDED_MODE_THRESHOLD: f64 = 1050.0;
 
 /// 窗口标题。
 const APP_TITLE: &str = "Jekyll 博文工具";
@@ -58,25 +49,9 @@ impl XamlAppOverrides for App {
         base: &Application,
         _args: Option<&LaunchActivatedEventArgs>,
     ) -> WinResult<()> {
-        // 控件主题字典：代码构建的 UI 同样依赖它（按钮、输入框的默认模板都在这里）
-        base.Resources()?
-            .MergedDictionaries()?
-            .Append(&XamlControlsResources::new()?)?;
-
-        // 先导航到首页，再装配导航容器（对偶 `MainPage` 构造完即 `Navigate(typeof(ProjectPage))`）
-        let frame = pages::content_frame()?;
-        frame.Navigate2(&xaml_typename(PROJECT_PAGE))?;
-
-        let navigation = build_navigation(&frame)?;
-
-        let window = Window::new()?;
-        window.SetContent(&navigation)?;
-
-        // 对话框与文件选择器都要挂到窗口上：先登记，再装配尺寸/背景
-        crate::services::attach_window(&window);
-        crate::window::configure(&window, APP_TITLE)?;
-
-        window.Activate()
+        launch(base).inspect_err(|error| {
+            crate::runtime::append_crash_log(&format!("加载主窗口失败：{error:?}"));
+        })
     }
 
     /// `Frame` 按类型名找页面：本项目那五页交给各自的 `Activatable`，其余回落控件元数据提供器。
@@ -97,82 +72,133 @@ impl XamlAppOverrides for App {
     }
 }
 
-/// 导航容器：面板属性 + 五颗项 + 初始选中（对偶 `MainPage.xaml` 与 `OnLoaded`）。
-fn build_navigation(frame: &Frame) -> WinResult<NavigationView> {
+fn launch(app: &Application) -> WinResult<()> {
+    let resources = app.Resources()?;
+    resources
+        .MergedDictionaries()?
+        .Append(&XamlControlsResources::new()?)?;
+    widgets::load_gallery_styles(&resources)?;
+
+    let frame = pages::content_frame()?;
+    let title_bar = TitleBar::new()?;
+    let navigation = build_navigation(&frame, &title_bar)?;
+    let root = widgets::grid(&[pages::Length::Auto, pages::Length::Star(1.0)], &[])?;
+    widgets::place(&navigation, 1, 0)?;
+    widgets::put(&root, &title_bar)?;
+    widgets::put(&root, &navigation)?;
+
+    let window = Window::new()?;
+    window.SetContent(&root)?;
+    crate::services::attach_window(&window);
+    crate::window::configure(&window, &title_bar, APP_TITLE)?;
+    frame.Navigate2(&xaml_typename(PROJECT_PAGE))?;
+    window.Activate()
+}
+
+fn build_navigation(frame: &Frame, title_bar: &TitleBar) -> WinResult<NavigationView> {
     let navigation = NavigationView::new()?;
     navigation.SetIsBackButtonVisible(NavigationViewBackButtonVisible::Collapsed)?;
+    navigation.SetIsPaneToggleButtonVisible(false)?;
     navigation.SetIsSettingsVisible(false)?;
+    navigation.SetIsTabStop(false)?;
     navigation.SetOpenPaneLength(PANE_WIDTH)?;
-    navigation.SetPaneDisplayMode(NavigationViewPaneDisplayMode::Left)?;
+    navigation.SetExpandedModeThresholdWidth(EXPANDED_MODE_THRESHOLD)?;
+    navigation.SetPaneDisplayMode(NavigationViewPaneDisplayMode::Auto)?;
     navigation.SetContent(frame)?;
 
     let items = navigation.MenuItems()?;
     let mut entries = Vec::with_capacity(NAV_ITEMS.len());
-    for (label, page) in NAV_ITEMS {
-        let item = build_item(label)?;
-        items.Append(&item)?;
+    for (label, page, symbol) in NAV_ITEMS {
+        if page == POST_HEADER_PAGE {
+            let group = NavigationViewItemHeader::new()?;
+            group.SetContent(&widgets::boxed_str("博文")?)?;
+            items.Append(&group)?;
+        }
+
+        let item = NavigationViewItem::new()?;
+        item.SetContent(&widgets::boxed_str(label)?)?;
+        item.SetIcon(&SymbolIcon::CreateInstanceWithSymbol(symbol)?)?;
+        if page == ADVANCED_PAGE {
+            navigation.FooterMenuItems()?.Append(&item)?;
+        } else {
+            items.Append(&item)?;
+        }
         entries.push((item, page));
     }
 
-    // 与原版一致：首项高亮。注意这只改选中态，页面已由上面的 Navigate2 到位
-    navigation.SetSelectedItem(&entries[0].0)?;
-
-    wire_selection(&navigation, frame, entries)?;
+    wire_navigation(&navigation, frame, title_bar, entries)?;
     Ok(navigation)
 }
 
-/// 一颗导航项。`Content` 放 `TextBlock`（`SetContent` 收 `Param<IInspectable>`，
-/// 直接塞 `HSTRING` 得先装箱，读回来还要再拆），面板渲染出来与 XAML 的字符串 Content 一致。
-fn build_item(label: &str) -> WinResult<NavigationViewItem> {
-    let item = NavigationViewItem::new()?;
-    item.SetContent(&widgets::body_text(label)?)?;
-    Ok(item)
-}
-
-/// 点击导航项 → 换页（对偶 `NavView_SelectionChanged` 的 `Tag` 查表）。
-///
-/// 与原版同样「不在当前页才导航」：`Frame.Navigate` 每次都新建页面实例，
-/// 重复导航会把正在编辑的正文清空。
-fn wire_selection(
+fn wire_title_bar(
     navigation: &NavigationView,
     frame: &Frame,
+    title_bar: &TitleBar,
+) -> WinResult<()> {
+    title_bar.SetIsPaneToggleButtonVisible(true)?;
+    let pane = navigation.clone();
+    title_bar.PaneToggleRequested(&TypedEventHandler::<TitleBar, IInspectable>::new(
+        move |_, _| pane.SetIsPaneOpen(!pane.IsPaneOpen()?),
+    ))?;
+    let frame = frame.clone();
+    title_bar.BackRequested(&TypedEventHandler::<TitleBar, IInspectable>::new(
+        move |_, _| {
+            if frame.CanGoBack()? {
+                frame.GoBack()?;
+            }
+            Ok(())
+        },
+    ))?;
+    Ok(())
+}
+
+fn wire_navigation(
+    navigation: &NavigationView,
+    frame: &Frame,
+    title_bar: &TitleBar,
     entries: Vec<(NavigationViewItem, &'static str)>,
 ) -> WinResult<()> {
-    let frame = frame.clone();
+    wire_title_bar(navigation, frame, title_bar)?;
+    let target = frame.clone();
+    let pages = entries.clone();
+    navigation.SelectionChanged(&TypedEventHandler::new(
+        move |_: Ref<NavigationView>, args: Ref<NavigationViewSelectionChangedEventArgs>| {
+            let Some(item) = args
+                .as_ref()
+                .and_then(|args| args.SelectedItem().ok())
+                .and_then(|item| item.cast::<NavigationViewItem>().ok())
+            else {
+                return Ok(());
+            };
+            if let Some((_, page)) = pages.iter().find(|(entry, _)| *entry == item) {
+                let page_type = xaml_typename(page);
+                if target.CurrentSourcePageType()?.Name != page_type.Name {
+                    target.Navigate2(&page_type)?;
+                }
+            }
+            Ok(())
+        },
+    ))?;
 
-    // 泛型委托的回调参数要显式标注：`TypedEventHandler` 的泛型推不出来（args 是 `Ref<T>`，可空借用）
-    let handler = TypedEventHandler::new(
-        move |_: windows_core::Ref<NavigationView>, args: windows_core::Ref<NavigationViewItemInvokedEventArgs>| {
-        // 设置项与页脚项不该出现在这里（入口已关），拿不到容器就当没发生。
-        // 用 `InvokedItemContainer` 而非 `InvokedItem`：WinUI 3 里后者回吐的是项的
-        // `Content`（我们的 TextBlock），前者才是那颗 `NavigationViewItem`。
-        let Some(item) = args
-            .as_ref()
-            .and_then(|args| args.InvokedItemContainer().ok())
-            .and_then(|container| container.cast::<NavigationViewItem>().ok())
-        else {
+    let pane = navigation.downgrade()?;
+    let title_bar = title_bar.downgrade()?;
+    frame.Navigated(&NavigatedEventHandler::new(move |sender, args| {
+        let (Some(sender), Some(args)) = (sender.as_ref(), args.as_ref()) else {
             return Ok(());
         };
-
-        let Some(page) = entries
-            .iter()
-            .find_map(|(entry, page)| (*entry == item).then_some(*page))
-        else {
-            return Ok(());
-        };
-
-        let already_there = frame
-            .CurrentSourcePageType()
-            .ok()
-            .is_some_and(|current| current.Name == HSTRING::from(page));
-        if already_there {
-            return Ok(());
+        let source = args.SourcePageType()?.Name;
+        if let (Some(pane), Some((item, _))) = (
+            pane.upgrade(),
+            entries.iter().find(|(_, page)| source == *page),
+        ) {
+            pane.SetSelectedItem(item)?;
         }
-
-        frame.Navigate2(&xaml_typename(page)).map(|_| ())
-    });
-
-    navigation.ItemInvoked(&handler).map(|_| ())
+        if let Some(title_bar) = title_bar.upgrade() {
+            title_bar.SetIsBackButtonVisible(sender.cast::<Frame>()?.CanGoBack()?)?;
+        }
+        Ok(())
+    }))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -183,6 +209,6 @@ mod tests {
     /// 二者必须指同一页，否则一进来就是「高亮项目、显示别的页」。
     #[test]
     fn first_nav_item_is_the_startup_page() {
-        assert_eq!(NAV_ITEMS[0], ("项目", PROJECT_PAGE));
+        assert_eq!(NAV_ITEMS[0], ("项目", PROJECT_PAGE, Symbol::Folder));
     }
 }

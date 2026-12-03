@@ -9,5 +9,5 @@ namespace JekyllPostTool_App.Services;
 public sealed partial class ProjectContext : ObservableObject
 {
     [ObservableProperty]
-    private BlogProject? _currentProject;
+    public partial BlogProject? CurrentProject { get; set; }
 }

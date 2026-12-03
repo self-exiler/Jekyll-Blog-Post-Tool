@@ -4,11 +4,6 @@
 //! - `MarkdownTextBlock`（CommunityToolkit）不在 Rust 投影里，实时预览由本项目的
 //!   [`crate::md_render`] + [`crate::markdown_view`] 近似渲染：标题/粗斜体/删除线/行内码/
 //!   链接/引用/列表/表格/代码块都有对应形态，图片降级为灰色 `[图片]` 占位、脚注与 HTML 按文本走；
-//! - `ToggleButton` + `FontIcon` 的预览开关换成 `CheckBox`，工具栏图标全部换成文字标记
-//!   （`Segoe Fluent Icons` 的码点能写，但离线无法校验渲染结果，宁可用可读的 ASCII/中文）；
-//! - `Style`（`FormatButtonStyle` 等）无法在代码里引用，尺寸逐颗 `MinWidth` + `Padding` 设；
-//! - 原版算出 `TargetDirectory` 却没有展示位（FR-4.5~4.9 的落点目录），这里挂在 alt 行下方，
-//!   既是提示也让这条派生值不至于变成死代码。
 //!
 //! 编辑动作全部走 [`crate::markdown_edit`] 的纯函数（输入「文本 + 选区」，输出「新文本 + 新选区」），
 //! 页面只负责读控件、写控件、把正文同步进共享编辑态。
@@ -18,34 +13,34 @@
 
 use std::sync::{Arc, Mutex};
 
-use windows_core::Result as WinResult;
+use windows::UI::Color;
+use windows_core::{Interface, Param, Result as WinResult};
 use winui3::Microsoft::UI::Dispatching::DispatcherQueueTimer;
 use winui3::Microsoft::UI::Xaml::{
+    Automation::AutomationProperties,
     Controls::{
-        Border, Button, CheckBox, ColumnDefinition, Grid, Page, ScrollViewer, StackPanel, TextBlock,
-        TextBox,
+        AppBarButton, AppBarSeparator, Border, Button, CheckBox, ColumnDefinition, CommandBar,
+        CommandBarDefaultLabelPosition, FontIcon, Grid, IconElement, Page,
+        Primitives::ToggleButton, StackPanel, Symbol, SymbolIcon, TextBlock, TextBox, ToolTipService,
     },
-    VerticalAlignment,
+    HorizontalAlignment,
+    Media::{FontFamily, SolidColorBrush},
+    RoutedEventHandler, VerticalAlignment,
 };
 
-use crate::actions::{Refresh, post};
+use super::{
+    bind, page_header, post_actions, refresh_of, through, Length, PageLifecycle, PostActions, Slot,
+};
+use crate::actions::{post, Refresh};
 use crate::markdown_edit::{self, Edit, Selection};
 use crate::markdown_view;
 use crate::md_render;
-use crate::runtime::{Debounce, restart_timer};
+use crate::runtime::{restart_timer, Debounce};
 use crate::services::Services;
 use crate::widgets;
-use super::{
-    Length, PageLifecycle, PostActions, Slot, bind, page_header, post_actions, refresh_of, through,
-};
 
-/// 工具栏小按钮的尺寸（对偶 `FormatButtonStyle` 的 `MinWidth=38` / `Padding=8,5`）。
-const TOOL_MIN_WIDTH: f64 = 38.0;
-const TOOL_PADDING: (f64, f64, f64, f64) = (8.0, 5.0, 8.0, 5.0);
 /// 预览防抖，与原版 `_previewTimer` 的 300 ms 一致。
 const PREVIEW_DEBOUNCE_MS: u64 = 300;
-/// 行距/列距（对偶 `Grid RowSpacing="12"` 与各 `ColumnSpacing="12"`）。
-const ROW_SPACING: f64 = 12.0;
 const COLUMN_SPACING: f64 = 12.0;
 
 #[derive(Default)]
@@ -60,10 +55,11 @@ crate::xaml_page!(PostBodyPage);
 struct Controls {
     root: Grid,
     editor: TextBox,
+    editor_grid: Grid,
     preview_column: ColumnDefinition,
     preview_border: Border,
     preview_panel: StackPanel,
-    preview_toggle: CheckBox,
+    preview_toggle: ToggleButton,
     import: Button,
     replace: CheckBox,
     alt: TextBox,
@@ -75,9 +71,9 @@ struct Controls {
 impl PageLifecycle for PostBodyPage {
     fn entered(&self, base: &Page) -> WinResult<()> {
         let services = crate::services::services();
-            let controls = Arc::new(build_controls(&services, &through(&self.slot))?);
-            let timer = self.start_debounce(&services, &controls)?;
-    
+        let controls = Arc::new(build_controls(&services, &through(&self.slot))?);
+        let timer = self.start_debounce(&services, &controls)?;
+
         let refresh = refresh_of({
             let services = Arc::clone(&services);
             let controls = Arc::clone(&controls);
@@ -86,10 +82,10 @@ impl PageLifecycle for PostBodyPage {
         bind(&self.slot, Some(Arc::clone(&refresh)));
 
         wire_inputs(&services, &controls, &timer, &refresh)?;
-    
+
         base.SetContent(&controls.root)?;
-            push_to_controls(&services, &controls);
-            Ok(())
+        push_to_controls(&services, &controls);
+        Ok(())
     }
 
     fn departed(&self) {
@@ -107,7 +103,11 @@ impl PageLifecycle for PostBodyPage {
 
 impl PostBodyPage {
     /// 建防抖：到期只把正文推给预览块（不重建控件树）。
-    fn start_debounce(&self, services: &Arc<Services>, controls: &Arc<Controls>) -> WinResult<DispatcherQueueTimer> {
+    fn start_debounce(
+        &self,
+        services: &Arc<Services>,
+        controls: &Arc<Controls>,
+    ) -> WinResult<DispatcherQueueTimer> {
         let tick_services = Arc::clone(services);
         let tick_controls = Arc::clone(controls);
         let debounce = Debounce::new(PREVIEW_DEBOUNCE_MS, move || {
@@ -130,22 +130,25 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
     let project_selected = services.project.current().is_some();
 
     let commands = post_actions(Arc::clone(services), Arc::clone(actions_refresh))?;
-    let header = page_header("博文正文", Some(&commands.root))?;
+    let header = page_header(
+        "博文正文",
+        "编辑 Markdown 正文并查看实时预览。",
+        Some(&commands.root),
+    )?;
 
-    // 行 1：导入正文 + 「替换而非追加」
-    let import = widgets::button("导入正文...")?;
+    let import = widgets::button("导入正文…")?;
     let replace = widgets::check_box("替换而非追加", form.replace_body_on_import)?;
     replace.SetVerticalAlignment(VerticalAlignment::Center)?;
     let import_row = widgets::hstack(COLUMN_SPACING)?;
     widgets::add(&import_row, &import)?;
     widgets::add(&import_row, &replace)?;
 
-    // 行 2：alt 文本 + 插入图片
-    let alt_label = widgets::muted_text("alt 文本")?;
+    let alt_label = widgets::body_text("alt 文本")?;
     alt_label.SetVerticalAlignment(VerticalAlignment::Center)?;
     let alt = widgets::text_box("", &form.alt_text)?;
+    AutomationProperties::SetName(&alt, &widgets::hs("alt 文本"))?;
     widgets::placeholder(&alt, "留空则生成 ![](...)；图片将插入到正文光标处")?;
-    let insert = widgets::button("插入图片...")?;
+    let insert = widgets::button("插入图片…")?;
     widgets::enabled(&insert, form.can_insert_images(project_selected))?;
     let target_directory = widgets::muted_text(&form.target_directory(project_selected))?;
 
@@ -158,27 +161,27 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
     widgets::place(&insert, 0, 2)?;
     widgets::put(&image_row, &insert)?;
 
-    let image_panel = widgets::vstack(4.0)?;
-    widgets::add(&image_panel, &image_row)?;
-    widgets::add(&image_panel, &target_directory)?;
+    let file_actions = widgets::vstack(8.0)?;
+    widgets::add(&file_actions, &import_row)?;
+    widgets::add(&file_actions, &image_row)?;
+    widgets::add(&file_actions, &target_directory)?;
+    let file_card = widgets::card(&file_actions)?;
+    file_card.SetPadding(widgets::thickness(12.0))?;
 
-    // 行 3：Markdown 工具栏（横向可滚） + 预览开关
-    let editor = widgets::body_editor("在此编辑博文正文，或使用上方工具导入/插入内容...")?;
-    let tools = build_toolbar(&editor)?;
-    let tools_viewer = widgets::h_scroll_viewer(&tools)?;
-    let preview_toggle = widgets::check_box("预览", true)?;
-    preview_toggle.SetVerticalAlignment(VerticalAlignment::Center)?;
+    let editor = widgets::body_editor("在此编辑博文正文，或使用上方工具导入/插入内容…")?;
+    AutomationProperties::SetName(&editor, &widgets::hs("Markdown 正文"))?;
+    let toolbar = build_toolbar(&editor)?;
+    let preview_toggle = preview_button()?;
 
     let toolbar_row = widgets::grid(&[], &[Length::Star(1.0), Length::Auto])?;
     toolbar_row.SetColumnSpacing(COLUMN_SPACING)?;
-    widgets::place(&tools_viewer, 0, 0)?;
-    widgets::put(&toolbar_row, &tools_viewer)?;
+    widgets::put(&toolbar_row, &toolbar)?;
     widgets::place(&preview_toggle, 0, 1)?;
     widgets::put(&toolbar_row, &preview_toggle)?;
 
-    // 行 4：编辑器 + 实时预览（预览面板内容由 push_preview 重建）
     let preview_panel = widgets::vstack(8.0)?;
-    let preview_border = bordered(&widgets::scroll_viewer(&preview_panel)?)?;
+    let preview_border = widgets::card(&widgets::scroll_viewer(&preview_panel)?)?;
+    preview_border.SetPadding(widgets::insets(12.0, 10.0, 12.0, 10.0))?;
     let editor_grid = widgets::grid(&[], &[])?;
     editor_grid.SetColumnSpacing(COLUMN_SPACING)?;
     widgets::append_column(&editor_grid, &Length::Star(1.0))?;
@@ -188,32 +191,26 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
     widgets::place(&preview_border, 0, 1)?;
     widgets::put(&editor_grid, &preview_border)?;
 
-    let root = widgets::grid(
-        &[
-            Length::Auto,
-            Length::Auto,
-            Length::Auto,
-            Length::Auto,
-            Length::Star(1.0),
-        ],
-        &[],
-    )?;
-    root.SetRowSpacing(ROW_SPACING)?;
-    // 五段里 Grid 与 StackPanel 混排，逐段挂行。
-    widgets::place(&header.root, 0, 0)?;
+    let editing = widgets::grid(&[Length::Auto, Length::Star(1.0)], &[])?;
+    editing.SetRowSpacing(8.0)?;
+    widgets::put(&editing, &toolbar_row)?;
+    widgets::place(&editor_grid, 1, 0)?;
+    widgets::put(&editing, &editor_grid)?;
+    let editor_card = widgets::card(&editing)?;
+    editor_card.SetPadding(widgets::thickness(12.0))?;
+
+    let root = widgets::grid(&[Length::Auto, Length::Auto, Length::Star(1.0)], &[])?;
+    root.SetRowSpacing(16.0)?;
     widgets::put(&root, &header.root)?;
-    widgets::place(&import_row, 1, 0)?;
-    widgets::put(&root, &import_row)?;
-    widgets::place(&image_panel, 2, 0)?;
-    widgets::put(&root, &image_panel)?;
-    widgets::place(&toolbar_row, 3, 0)?;
-    widgets::put(&root, &toolbar_row)?;
-    widgets::place(&editor_grid, 4, 0)?;
-    widgets::put(&root, &editor_grid)?;
+    widgets::place(&file_card, 1, 0)?;
+    widgets::put(&root, &file_card)?;
+    widgets::place(&editor_card, 2, 0)?;
+    widgets::put(&root, &editor_card)?;
 
     Ok(Controls {
         root,
         editor,
+        editor_grid,
         preview_column,
         preview_border,
         preview_panel,
@@ -227,84 +224,160 @@ fn build_controls(services: &Arc<Services>, actions_refresh: &Refresh) -> WinRes
     })
 }
 
-/// 预览外框：与卡片同款描边，内边距对齐原版 `Padding="12,10"`。
-fn bordered(content: &ScrollViewer) -> WinResult<Border> {
-    let border = Border::new()?;
-    border.SetPadding(widgets::insets(12.0, 10.0, 12.0, 10.0))?;
-    border.SetCornerRadius(widgets::uniform_radius(8.0))?;
-    border.SetBackground(&widgets::card_fill()?)?;
-    border.SetBorderThickness(widgets::thickness(1.0))?;
-    border.SetBorderBrush(&widgets::card_stroke()?)?;
-    border.SetChild(content)?;
-    Ok(border)
+fn preview_button() -> WinResult<ToggleButton> {
+    let content = widgets::hstack(6.0)?;
+    let icon = glyph("\u{E890}")?;
+    icon.SetFontSize(14.0)?;
+    widgets::add(&content, &icon)?;
+    widgets::add(&content, &widgets::body_text("预览")?)?;
+    let button = ToggleButton::new()?;
+    button.SetContent(&content)?;
+    button.SetVerticalAlignment(VerticalAlignment::Center)?;
+    button.SetIsChecked(&widgets::bool_reference(true)?)?;
+    AutomationProperties::SetName(&button, &widgets::hs("切换实时预览"))?;
+    ToolTipService::SetToolTip(&button, &widgets::boxed_str("切换 Markdown 实时预览")?)?;
+    Ok(button)
 }
 
-/// 工具栏：包裹类 → 行首类 → 代码/链接 → 列表/表格，分组之间插一根分隔线。
-fn build_toolbar(editor: &TextBox) -> WinResult<StackPanel> {
-    let panel = widgets::hstack(4.0)?;
+/// 窄窗口由 CommandBar 把放不下的操作移入溢出菜单。
+fn build_toolbar(editor: &TextBox) -> WinResult<CommandBar> {
+    let toolbar = CommandBar::new()?;
+    toolbar.SetDefaultLabelPosition(CommandBarDefaultLabelPosition::Collapsed)?;
+    toolbar.SetHorizontalAlignment(HorizontalAlignment::Left)?;
+    toolbar.SetPadding(widgets::thickness(0.0))?;
+    toolbar.SetBackground(&SolidColorBrush::CreateInstanceWithColor(Color::default())?)?;
+    AutomationProperties::SetName(&toolbar, &widgets::hs("Markdown 格式"))?;
+    let items = toolbar.PrimaryCommands()?;
 
-    add_tool(&panel, "B", editor, |selection| {
-        markdown_edit::wrap("**", selection)
-    })?;
-    add_tool(&panel, "I", editor, |selection| {
-        markdown_edit::wrap("*", selection)
-    })?;
-    add_tool(&panel, "~~", editor, |selection| {
-        markdown_edit::wrap("~~", selection)
-    })?;
-    widgets::add(&panel, &divider()?)?;
+    add_tool(
+        &toolbar,
+        "粗体",
+        &SymbolIcon::CreateInstanceWithSymbol(Symbol::Bold)?,
+        editor,
+        |selection| markdown_edit::wrap("**", selection),
+    )?;
+    add_tool(
+        &toolbar,
+        "斜体",
+        &SymbolIcon::CreateInstanceWithSymbol(Symbol::Italic)?,
+        editor,
+        |selection| markdown_edit::wrap("*", selection),
+    )?;
+    add_tool(
+        &toolbar,
+        "删除线",
+        &glyph("\u{EDE0}")?,
+        editor,
+        |selection| markdown_edit::wrap("~~", selection),
+    )?;
+    items.Append(&AppBarSeparator::new()?)?;
 
-    add_tool(&panel, "H2", editor, |selection| {
-        markdown_edit::line_prefix("## ", selection)
-    })?;
-    add_tool(&panel, "H3", editor, |selection| {
-        markdown_edit::line_prefix("### ", selection)
-    })?;
-    add_tool(&panel, "“", editor, |selection| {
-        markdown_edit::line_prefix("> ", selection)
-    })?;
-    widgets::add(&panel, &divider()?)?;
+    add_tool(
+        &toolbar,
+        "二级标题",
+        &text_icon("H2", 14.0)?,
+        editor,
+        |selection| markdown_edit::line_prefix("## ", selection),
+    )?;
+    add_tool(
+        &toolbar,
+        "三级标题",
+        &text_icon("H3", 14.0)?,
+        editor,
+        |selection| markdown_edit::line_prefix("### ", selection),
+    )?;
+    add_tool(
+        &toolbar,
+        "引用",
+        &text_icon("“", 20.0)?,
+        editor,
+        |selection| markdown_edit::line_prefix("> ", selection),
+    )?;
+    items.Append(&AppBarSeparator::new()?)?;
 
-    add_tool(&panel, "</>", editor, |selection| {
-        markdown_edit::wrap("`", selection)
-    })?;
-    add_tool(&panel, "代码块", editor, markdown_edit::code_block)?;
-    add_tool(&panel, "链接", editor, markdown_edit::link)?;
-    widgets::add(&panel, &divider()?)?;
+    add_tool(
+        &toolbar,
+        "行内代码",
+        &text_icon("</>", 14.0)?,
+        editor,
+        |selection| markdown_edit::wrap("`", selection),
+    )?;
+    add_tool(
+        &toolbar,
+        "代码块",
+        &glyph("\u{E943}")?,
+        editor,
+        markdown_edit::code_block,
+    )?;
+    add_tool(
+        &toolbar,
+        "链接",
+        &SymbolIcon::CreateInstanceWithSymbol(Symbol::Link)?,
+        editor,
+        markdown_edit::link,
+    )?;
+    items.Append(&AppBarSeparator::new()?)?;
 
-    add_tool(&panel, "≡", editor, |selection| {
-        markdown_edit::line_prefix("- ", selection)
-    })?;
-    add_tool(&panel, "1.", editor, |selection| {
-        markdown_edit::line_prefix("1. ", selection)
-    })?;
-    add_tool(&panel, "表格", editor, markdown_edit::table)?;
+    add_tool(
+        &toolbar,
+        "无序列表",
+        &SymbolIcon::CreateInstanceWithSymbol(Symbol::Bullets)?,
+        editor,
+        |selection| markdown_edit::line_prefix("- ", selection),
+    )?;
+    add_tool(
+        &toolbar,
+        "有序列表",
+        &text_icon("1.", 14.0)?,
+        editor,
+        |selection| markdown_edit::line_prefix("1. ", selection),
+    )?;
+    add_tool(
+        &toolbar,
+        "插入表格",
+        &glyph("\u{F0E2}")?,
+        editor,
+        markdown_edit::table,
+    )?;
 
-    Ok(panel)
+    Ok(toolbar)
 }
 
-fn add_tool<F>(panel: &StackPanel, label: &str, editor: &TextBox, apply: F) -> WinResult<()>
+fn add_tool<F>(
+    toolbar: &CommandBar,
+    label: &str,
+    icon: impl Param<IconElement>,
+    editor: &TextBox,
+    apply: F,
+) -> WinResult<()>
 where
     F: Fn(&Selection) -> Edit + Send + 'static,
 {
-    let button = widgets::button(label)?;
-    widgets::min_width(&button, TOOL_MIN_WIDTH)?;
-    widgets::padding(&button, widgets::insets(TOOL_PADDING.0, TOOL_PADDING.1, TOOL_PADDING.2, TOOL_PADDING.3))?;
+    let button = AppBarButton::new()?;
+    button.SetLabel(&widgets::hs(label))?;
+    button.SetIcon(icon)?;
 
     let editor = editor.clone();
-    widgets::on_click(&button, move || {
+    button.Click(&RoutedEventHandler::new(move |_, _| {
         let _ = apply_edit(&editor, &apply);
-    })?;
-    widgets::add(panel, &button)
+        Ok(())
+    }))?;
+    toolbar.PrimaryCommands()?.Append(&button)
 }
 
-/// 工具栏分隔线（对偶 `ToolbarDividerStyle`：1px 宽、上下留 6）。
-fn divider() -> WinResult<Border> {
-    let line = Border::new()?;
-    line.SetWidth(1.0)?;
-    line.SetBackground(&widgets::card_stroke()?)?;
-    widgets::margin(&line, widgets::insets(4.0, 6.0, 4.0, 6.0))?;
-    Ok(line)
+fn glyph(text: &str) -> WinResult<FontIcon> {
+    let icon = FontIcon::new()?;
+    icon.SetGlyph(&widgets::hs(text))?;
+    Ok(icon)
+}
+
+fn text_icon(text: &str, size: f64) -> WinResult<FontIcon> {
+    let icon = glyph(text)?;
+    icon.SetFontFamily(&FontFamily::CreateInstanceWithName(&widgets::hs(
+        "Segoe UI",
+    ))?)?;
+    icon.SetFontSize(size)?;
+    Ok(icon)
 }
 
 /// 读控件 → 纯函数编辑 → 写回控件 → 光标还给编辑器。
@@ -370,19 +443,26 @@ fn wire_inputs(
     })?;
 
     // 预览开关：收起时把列宽压成 0（对偶 `OnPreviewToggleClick` 的两行赋值）
+    let grid = controls.editor_grid.clone();
     let border = controls.preview_border.clone();
     let column = controls.preview_column.clone();
-    widgets::on_check_changed(&controls.preview_toggle, move |show| {
-        let _ = widgets::visible(&border, show);
-        let _ = widgets::set_column_width(
-            &column,
-            &if show {
-                Length::Star(1.0)
-            } else {
-                Length::Pixel(0.0)
-            },
-        );
-    })
+    let update_preview = RoutedEventHandler::new(move |sender, _| {
+        let Some(sender) = sender.as_ref() else {
+            return Ok(());
+        };
+        let show = sender.cast::<ToggleButton>()?.IsChecked()?.Value()?;
+        widgets::visible(&border, show)?;
+        let width = if show {
+            Length::Star(1.0)
+        } else {
+            Length::Pixel(0.0)
+        };
+        widgets::set_column_width(&column, &width)?;
+        grid.SetColumnSpacing(if show { COLUMN_SPACING } else { 0.0 })
+    });
+    controls.preview_toggle.Checked(&update_preview)?;
+    controls.preview_toggle.Unchecked(&update_preview)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- 状态 → 控件
@@ -394,7 +474,10 @@ fn push_to_controls(services: &Services, controls: &Controls) {
     let _ = widgets::set_value(&controls.alt, &form.alt_text);
     let _ = widgets::set_checked(&controls.replace, form.replace_body_on_import);
     let _ = widgets::enabled(&controls.insert, form.can_insert_images(project_selected));
-    let _ = widgets::set_block_text(&controls.target_directory, &form.target_directory(project_selected));
+    let _ = widgets::set_block_text(
+        &controls.target_directory,
+        &form.target_directory(project_selected),
+    );
     let _ = controls.commands.set_busy(form.is_busy);
 
     // 正文是这一页的主体：直接推，不等防抖（防抖只服务连续按键）
@@ -407,7 +490,8 @@ fn push_preview(services: &Services, controls: &Controls) {
     let panel = &controls.preview_panel;
     let _ = widgets::clear_children(panel);
     if form.body.trim().is_empty() {
-        if let Ok(hint) = widgets::muted_text("正文为空：编辑后这里显示渲染后的 Markdown 预览") {
+        if let Ok(hint) = widgets::muted_text("正文为空：编辑后这里显示渲染后的 Markdown 预览")
+        {
             let _ = widgets::add(panel, &hint);
         }
         return;

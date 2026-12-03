@@ -7,14 +7,17 @@
 use std::sync::Arc;
 
 use windows_core::Result as WinResult;
-use winui3::Microsoft::UI::Xaml::Controls::{Button, Page, StackPanel};
+use winui3::Microsoft::UI::Xaml::{
+    Controls::{Button, Page, StackPanel, Symbol, SymbolIcon},
+    VerticalAlignment,
+};
 
+use super::{page_header, page_root, refresh_of, Length, PageLifecycle};
 use crate::actions::project::{self, ExternalApp};
 use crate::actions::Refresh;
 use crate::services::Services;
 use crate::view_models::PROJECT_PATH_PLACEHOLDER;
 use crate::widgets;
-use super::{PageLifecycle, page_header, page_root, refresh_of};
 
 #[derive(Default)]
 pub struct ProjectPage;
@@ -24,10 +27,15 @@ crate::xaml_page!(ProjectPage);
 impl PageLifecycle for ProjectPage {
     fn entered(&self, base: &Page) -> WinResult<()> {
         let services = crate::services::services();
-        let header = page_header("项目", None)?;
+        let header = page_header(
+            "项目",
+            "选择 Jekyll 博客目录，管理该项目的博文和作者。",
+            None,
+        )?;
 
         // 路径行是唯一会被动作改写的显示值：换项目后只刷新它
-        let path_text = widgets::preview_text(&display_path(&services))?;
+        let path_text = widgets::muted_text(&display_path(&services))?;
+        widgets::selectable(&path_text, true)?;
         let refresh = refresh_of({
             let shown = path_text.clone();
             let services = Arc::clone(&services);
@@ -36,44 +44,69 @@ impl PageLifecycle for ProjectPage {
             }
         });
 
-        let content = widgets::vstack(4.0)?;
-        widgets::add(&content, &widgets::body_text("项目路径")?)?;
-        widgets::add(&content, &path_text)?;
+        let path = widgets::vstack(4.0)?;
+        widgets::add(&path, &widgets::section_text("项目路径")?)?;
+        widgets::add(&path, &path_text)?;
+        let content = widgets::vstack(12.0)?;
+        widgets::add(&content, &path)?;
         widgets::add(&content, &action_row(&services, &refresh)?)?;
 
-        let body = widgets::vstack(12.0)?;
-        widgets::add(&body, &widgets::card(&content)?)?;
+        let row = widgets::grid(&[], &[Length::Auto, Length::Star(1.0)])?;
+        row.SetColumnSpacing(12.0)?;
+        let icon = SymbolIcon::CreateInstanceWithSymbol(Symbol::Folder)?;
+        icon.SetVerticalAlignment(VerticalAlignment::Top)?;
+        widgets::put(&row, &icon)?;
+        widgets::place(&content, 0, 1)?;
+        widgets::put(&row, &content)?;
 
-        base.SetContent(&page_root(header, &body)?)
+        let card = widgets::card(&row)?;
+        card.SetVerticalAlignment(VerticalAlignment::Top)?;
+        base.SetContent(&page_root(&header, &card)?)
     }
 }
 
 /// 一颗按钮 + 它要执行的命令。三颗按钮只差这一个闭包，用循环写反而更绕。
 fn command_button(
-    label: &str,
+    button: Button,
     services: &Arc<Services>,
     refresh: &Refresh,
     run: impl Fn(Arc<Services>, Refresh) + Send + 'static,
 ) -> WinResult<Button> {
-    let button = widgets::button(label)?;
     let services = Arc::clone(services);
     let refresh = Arc::clone(refresh);
-    widgets::on_click(&button, move || run(Arc::clone(&services), Arc::clone(&refresh)))?;
+    widgets::on_click(&button, move || {
+        run(Arc::clone(&services), Arc::clone(&refresh))
+    })?;
     Ok(button)
 }
 
 fn action_row(services: &Arc<Services>, refresh: &Refresh) -> WinResult<StackPanel> {
     let row = widgets::hstack(8.0)?;
 
-    let select = command_button("选择项目路径", services, refresh, |services, refresh| {
-        project::select_folder(services, refresh);
-    })?;
-    let explorer = command_button("资源管理器", services, refresh, |services, refresh| {
-        project::open_externally(services, ExternalApp::Explorer, refresh);
-    })?;
-    let vscode = command_button("VS Code", services, refresh, |services, refresh| {
-        project::open_externally(services, ExternalApp::VsCode, refresh);
-    })?;
+    let select = command_button(
+        widgets::accent_button("选择项目路径")?,
+        services,
+        refresh,
+        |services, refresh| {
+            project::select_folder(services, refresh);
+        },
+    )?;
+    let explorer = command_button(
+        widgets::button("资源管理器")?,
+        services,
+        refresh,
+        |services, refresh| {
+            project::open_externally(services, ExternalApp::Explorer, refresh);
+        },
+    )?;
+    let vscode = command_button(
+        widgets::button("VS Code")?,
+        services,
+        refresh,
+        |services, refresh| {
+            project::open_externally(services, ExternalApp::VsCode, refresh);
+        },
+    )?;
 
     widgets::add(&row, &select)?;
     widgets::add(&row, &explorer)?;

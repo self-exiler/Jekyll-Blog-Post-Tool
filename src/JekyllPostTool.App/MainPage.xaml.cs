@@ -1,41 +1,59 @@
 using JekyllPostTool_App.Pages;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
 
 namespace JekyllPostTool_App;
 
-/// <summary>
-/// 左侧导航外壳，负责四大模块切换。
-/// </summary>
 public sealed partial class MainPage : Page
 {
+    private readonly Dictionary<NavigationViewItem, Type> _pages;
+
+    internal TitleBar WindowTitleBar => ShellTitleBar;
+
     public MainPage()
     {
         InitializeComponent();
+        _pages = new()
+        {
+            [ProjectItem] = typeof(ProjectPage),
+            [AuthorsItem] = typeof(AuthorsPage),
+            [PostHeaderItem] = typeof(PostPage),
+            [PostBodyItem] = typeof(PostBodyPage),
+            [AdvancedItem] = typeof(AdvancedPage)
+        };
         Loaded += OnLoaded;
     }
 
-    private void OnLoaded(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        NavView.SelectedItem = NavView.MenuItems[0];
+        Loaded -= OnLoaded;
         ContentFrame.Navigate(typeof(ProjectPage));
     }
 
-    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
-    {
-        var tag = (string)((NavigationViewItem)args.SelectedItem).Tag;
-        var pageType = tag switch
-        {
-            "Project" => typeof(ProjectPage),
-            "Authors" => typeof(AuthorsPage),
-            "PostHeader" => typeof(PostPage),
-            "PostBody" => typeof(PostBodyPage),
-            "Advanced" => typeof(AdvancedPage),
-            _ => typeof(ProjectPage)
-        };
+    private void OnPaneToggleRequested(TitleBar sender, object args) =>
+        NavView.IsPaneOpen = !NavView.IsPaneOpen;
 
-        if (ContentFrame.CurrentSourcePageType != pageType)
+    private void OnBackRequested(TitleBar sender, object args)
+    {
+        if (ContentFrame.CanGoBack)
+        {
+            ContentFrame.GoBack();
+        }
+    }
+
+    private void OnNavigationSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (args.SelectedItem is NavigationViewItem item &&
+            _pages.TryGetValue(item, out var pageType) &&
+            ContentFrame.CurrentSourcePageType != pageType)
         {
             ContentFrame.Navigate(pageType);
         }
+    }
+
+    private void OnNavigated(object sender, NavigationEventArgs args)
+    {
+        NavView.SelectedItem = _pages.First(entry => entry.Value == args.SourcePageType).Key;
     }
 }

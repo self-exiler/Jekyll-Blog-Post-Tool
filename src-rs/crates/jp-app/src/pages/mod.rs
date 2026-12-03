@@ -19,9 +19,13 @@ pub mod project;
 
 use std::sync::{Arc, Mutex};
 
-use windows_core::Result as WinResult;
-use winui3::Microsoft::UI::Xaml::{FrameworkElement, SizeChangedEventHandler, VerticalAlignment};
-use winui3::Microsoft::UI::Xaml::Controls::{Border, Button, Frame, Grid, Page, StackPanel, TextBlock};
+use windows_core::{IInspectable, Param, Result as WinResult};
+use winui3::Microsoft::UI::Xaml::Controls::{
+    Border, Button, Frame, Grid, Page, StackPanel, TextBlock,
+};
+use winui3::Microsoft::UI::Xaml::{
+    FrameworkElement, SizeChangedEventHandler, UIElement, VerticalAlignment,
+};
 
 use crate::actions::{PageState, Refresh};
 use crate::services::Services;
@@ -32,9 +36,6 @@ pub use crate::widgets::Length;
 /// 内容区宽度达到该值时左右分栏，否则上下堆叠（对偶 `PostPage.WideLayoutMinWidth`）。
 /// `ActualWidth`/`NewSize.Width` 都是逻辑像素，与原版一样不靠 `AdaptiveTrigger`（其按物理像素度量）。
 pub const WIDE_LAYOUT_MIN_WIDTH: f64 = 820.0;
-
-/// 内容页边距（对偶 `Frame Padding="32,24"`）。
-pub const CONTENT_PADDING: f64 = 32.0;
 
 /// 页面级状态句柄：每次导航新建一份。
 pub fn state<T>(value: T) -> PageState<T> {
@@ -73,68 +74,57 @@ pub fn through(slot: &Slot) -> Refresh {
 
 /// 绑定/解绑真正的刷新闭包（`None` 即解绑，页面离开时调用）。
 pub fn bind(slot: &Slot, refresh: Option<Refresh>) {
-    *slot
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = refresh;
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = refresh;
 }
 
 /// 内容帧：承载页面，并给出与原版一致的内边距。
 pub fn content_frame() -> WinResult<Frame> {
     let frame = Frame::new()?;
-    frame.SetPadding(widgets::insets(CONTENT_PADDING, 24.0, CONTENT_PADDING, 24.0))?;
+    frame.SetPadding(widgets::insets(36.0, 24.0, 36.0, 24.0))?;
     Ok(frame)
 }
 
-/// 页头：左标题 + 右动作组（对偶各页顶部的 `Grid ColumnDefinitions="*,Auto"`）。
-/// 标题文本块交给页面，刷新时可改写（博文页标题带文件名）。
+/// 页头：标题与简介在左，操作在右。头信息页会更新简介中的当前文件名。
 pub struct PageHeader {
     pub root: Grid,
-    pub title: TextBlock,
+    pub description: TextBlock,
 }
 
-pub fn page_header(title: &str, actions: Option<&StackPanel>) -> WinResult<PageHeader> {
-    let root = widgets::grid(
-        &[widgets::Length::Auto],
-        &[widgets::Length::Star(1.0), widgets::Length::Auto],
-    )?;
-    let heading = widgets::title_text(title)?;
-    heading.SetVerticalAlignment(VerticalAlignment::Center)?;
-    widgets::put(&root, &heading)?;
+pub fn page_header(
+    title: &str,
+    summary: &str,
+    actions: Option<&StackPanel>,
+) -> WinResult<PageHeader> {
+    let root = widgets::grid(&[], &[Length::Star(1.0), Length::Auto])?;
+    root.SetColumnSpacing(12.0)?;
+    let headings = widgets::vstack(4.0)?;
+    let description = widgets::muted_text(summary)?;
+    widgets::add(&headings, &widgets::title_text(title)?)?;
+    widgets::add(&headings, &description)?;
+    widgets::put(&root, &headings)?;
 
     if let Some(actions) = actions {
+        actions.SetVerticalAlignment(VerticalAlignment::Center)?;
         widgets::put(&root, actions)?;
         widgets::place(actions, 0, 1)?;
     }
 
-    Ok(PageHeader {
-        root,
-        title: heading,
-    })
+    Ok(PageHeader { root, description })
 }
 
-/// 卡片分节：标题 + 可选说明 + 竖排内容。
-/// 对偶 `SettingsCard(ContentAlignment="Vertical")`——CommunityToolkit 控件不在 Rust 投影里，
-/// 这里用「圆角卡片 + 小标题」近似，视觉层级一致。
-pub fn section(title: &str, description: &str, content: &StackPanel) -> WinResult<Border> {
+/// 带小标题的 Gallery 内容卡片。
+pub fn section<P: Param<UIElement>>(title: &str, content: P) -> WinResult<Border> {
     let outer = widgets::vstack(8.0)?;
-
-    let heading = widgets::section_text(title)?;
-    widgets::add(&outer, &heading)?;
-
-    if !description.is_empty() {
-        let note = widgets::muted_text(description)?;
-        widgets::add(&outer, &note)?;
-    }
-
+    widgets::add(&outer, &widgets::section_text(title)?)?;
     widgets::add(&outer, content)?;
     widgets::card(&outer)
 }
 
 /// 页面骨架：页头（row 0）+ 可滚动内容（row 1）。
 /// 正文页自己组多行布局，不走这里。
-pub fn page_root(header: PageHeader, body: &StackPanel) -> WinResult<Grid> {
+pub fn page_root<P: Param<IInspectable>>(header: &PageHeader, body: P) -> WinResult<Grid> {
     let root = widgets::grid(&[widgets::Length::Auto, widgets::Length::Star(1.0)], &[])?;
-    widgets::place(&header.root, 0, 0)?;
+    root.SetRowSpacing(16.0)?;
     widgets::put(&root, &header.root)?;
 
     let viewer = widgets::scroll_viewer(body)?;
@@ -203,7 +193,7 @@ pub fn post_actions(services: Arc<Services>, refresh: Refresh) -> WinResult<Post
         crate::actions::post::open(Arc::clone(&open_services), Arc::clone(&open_refresh));
     })?;
 
-    let save_button = widgets::button("保存")?;
+    let save_button = widgets::accent_button("保存")?;
     let save_services = services;
     let save_refresh = refresh;
     widgets::on_click(&save_button, move || {

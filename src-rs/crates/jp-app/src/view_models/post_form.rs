@@ -11,8 +11,8 @@ use jp_application::posts::{time_zone, LoadedPost, PostFormState};
 use jp_domain::posts::{generate_slug, Post, PostDate};
 use jp_infrastructure::posts::post_file_format;
 
-pub const DEFAULT_PAGE_TITLE: &str = "博文";
-pub const PAGE_TITLE_PREFIX: &str = "博文 - ";
+pub const DEFAULT_PAGE_TITLE: &str = "填写文章的元数据，并实时预览文件名和 front matter。";
+pub const PAGE_TITLE_PREFIX: &str = "当前文件：";
 pub const FILE_NAME_PLACEHOLDER: &str = "填写标题后生成文件名";
 pub const NO_AUTHOR_DISPLAY: &str = "无作者";
 pub const NO_PROJECT_DISPLAY: &str = "（未选项目）";
@@ -379,7 +379,7 @@ mod tests {
         let mut form = PostForm::empty(date_at(2026, 7, 28, 9, 30, 8));
         form.apply_saved(PathBuf::from("C:\\blog\\_posts\\2026-07-28-a.md"), Some("hash".to_owned()));
 
-        assert_eq!(form.page_title, "博文 - 2026-07-28-a.md");
+        assert_eq!(form.page_title, "当前文件：2026-07-28-a.md");
         assert_eq!(form.original_content_hash.as_deref(), Some("hash"));
     }
 

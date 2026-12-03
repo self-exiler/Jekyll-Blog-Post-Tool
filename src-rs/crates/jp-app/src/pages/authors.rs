@@ -2,25 +2,23 @@
 //!
 //! 原版不是缓存页，每次导航 `new AuthorsPageViewModel()`，所以页面状态（列表 + 草稿）
 //! 也在 `entered()` 里新建一份。
-//!
-//! 一处投影替换：`ListView` 的 `ItemTemplate`（id 粗体 + 名称次要色两行）在代码里给不出
-//! `DataTemplate`，退化成单行 `"{id} ({name})"`；其余排布照抄。
 
 use std::sync::{Arc, Mutex};
 
-use windows_core::Result as WinResult;
-use winui3::Microsoft::UI::Xaml::Controls::{Button, Grid, ListView, Page, TextBox};
+use windows_core::{Param, Result as WinResult};
+use winui3::Microsoft::UI::Xaml::{
+    Controls::{Border, Button, Grid, ListView, Page, TextBox},
+    FrameworkElement, UIElement,
+};
 
+use super::{page_header, refresh_of, state, Length, PageLifecycle};
 use crate::actions::authors;
-use crate::actions::{PageState, Refresh, held, notify};
+use crate::actions::{held, notify, PageState, Refresh};
 use crate::runtime::append_crash_log;
 use crate::view_models::{self, AuthorsState};
 use crate::widgets;
-use super::{Length, PageLifecycle, page_header, refresh_of, state};
 
-/// 左栏宽度（对偶 `ColumnDefinitions="280,*"`），卡片左右内边距各 16。
-const LIST_COLUMN_WIDTH: f64 = 280.0;
-const CARD_PADDING: f64 = 16.0;
+const LIST_COLUMN_WIDTH: f64 = 240.0;
 
 #[derive(Default)]
 pub struct AuthorsPage;
@@ -36,7 +34,7 @@ struct Controls {
     url: TextBox,
     delete: Button,
     /// 已渲染的列表文本；与目标不一致才重建（重建必然清掉选中项）。
-    rendered: Mutex<Vec<String>>,
+    rendered: Mutex<Vec<(String, String)>>,
 }
 
 impl PageLifecycle for AuthorsPage {
@@ -62,35 +60,61 @@ impl PageLifecycle for AuthorsPage {
         wire_inputs(&controls, &model)?;
         wire_list(&controls, &model, &refresh)?;
 
-        let add = command("新增作者", {
+        let add = command(widgets::accent_button("新增作者")?, {
             let (model, refresh) = (Arc::clone(&model), Arc::clone(&refresh));
             move || authors::begin_new(Arc::clone(&model), Arc::clone(&refresh))
         })?;
-        let save = command("保存", {
-            let (services, model, refresh) =
-                (Arc::clone(&services), Arc::clone(&model), Arc::clone(&refresh));
-            move || authors::save(Arc::clone(&services), Arc::clone(&model), Arc::clone(&refresh))
+        let save = command(widgets::accent_button("保存")?, {
+            let (services, model, refresh) = (
+                Arc::clone(&services),
+                Arc::clone(&model),
+                Arc::clone(&refresh),
+            );
+            move || {
+                authors::save(
+                    Arc::clone(&services),
+                    Arc::clone(&model),
+                    Arc::clone(&refresh),
+                )
+            }
         })?;
-        let cancel = command("取消", {
+        let cancel = command(widgets::button("取消")?, {
             let (model, refresh) = (Arc::clone(&model), Arc::clone(&refresh));
             move || authors::cancel(Arc::clone(&model), Arc::clone(&refresh))
         })?;
         widgets::on_click(&controls.delete, {
-            let (services, model, refresh) =
-                (Arc::clone(&services), Arc::clone(&model), Arc::clone(&refresh));
-            move || authors::delete(Arc::clone(&services), Arc::clone(&model), Arc::clone(&refresh))
+            let (services, model, refresh) = (
+                Arc::clone(&services),
+                Arc::clone(&model),
+                Arc::clone(&refresh),
+            );
+            move || {
+                authors::delete(
+                    Arc::clone(&services),
+                    Arc::clone(&model),
+                    Arc::clone(&refresh),
+                )
+            }
         })?;
 
         let header_actions = widgets::hstack(8.0)?;
         widgets::add(&header_actions, &add)?;
-        let header = page_header("作者", Some(&header_actions))?;
+        let header = page_header(
+            "作者",
+            "管理当前项目的 _data/authors.yml。",
+            Some(&header_actions),
+        )?;
 
         let body = content_grid(&controls, &save, &cancel)?;
         let root = page_grid(&header, &body)?;
         base.SetContent(&root)?;
 
         // 对偶 `OnLoaded → LoadAuthorsCommand.Execute(null)`
-        authors::load(Arc::clone(&services), Arc::clone(&model), Arc::clone(&refresh));
+        authors::load(
+            Arc::clone(&services),
+            Arc::clone(&model),
+            Arc::clone(&refresh),
+        );
         Ok(())
     }
 }
@@ -99,15 +123,19 @@ impl PageLifecycle for AuthorsPage {
 fn push_to_controls(controls: &Arc<Controls>, model: &PageState<view_models::AuthorsPage>) {
     let snapshot = held(model).clone();
 
-    let texts: Vec<String> = snapshot
+    let authors: Vec<(String, String)> = snapshot
         .authors
         .iter()
-        .map(|author| format!("{} ({})", author.id(), author.name()))
+        .map(|author| (author.id().to_owned(), author.name().to_owned()))
         .collect();
-    if rendered(controls) != texts {
-        match widgets::fill_list(&controls.list, &texts) {
-            Ok(()) => *controls.rendered.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                texts,
+    if rendered(controls) != authors {
+        match render_authors(&controls.list, &authors) {
+            Ok(()) => {
+                *controls
+                    .rendered
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = authors
+            }
             // 刷新在 UI 线程跑，绝不能在这里弹对话框（那会自锁），只落崩溃日志
             Err(error) => append_crash_log(&format!("重建作者列表失败：{error}")),
         }
@@ -131,7 +159,22 @@ fn push_to_controls(controls: &Arc<Controls>, model: &PageState<view_models::Aut
     let _ = widgets::enabled(&controls.delete, locked);
 }
 
-fn rendered(controls: &Controls) -> Vec<String> {
+fn render_authors(list: &ListView, authors: &[(String, String)]) -> WinResult<()> {
+    let items = list.Items()?;
+    items.Clear()?;
+    for (id, name) in authors {
+        let label = widgets::vstack(2.0)?;
+        widgets::add(
+            &label,
+            &widgets::styled_text(id, "BodyStrongTextBlockStyle")?,
+        )?;
+        widgets::add(&label, &widgets::muted_text(name)?)?;
+        items.Append(&label)?;
+    }
+    Ok(())
+}
+
+fn rendered(controls: &Controls) -> Vec<(String, String)> {
     controls
         .rendered
         .lock()
@@ -146,15 +189,13 @@ fn wire_inputs(
 ) -> WinResult<()> {
     pull(&controls.id, model, |draft, value| draft.id = value)?;
     pull(&controls.name, model, |draft, value| draft.name = value)?;
-    pull(&controls.twitter, model, |draft, value| draft.twitter = value)?;
+    pull(&controls.twitter, model, |draft, value| {
+        draft.twitter = value
+    })?;
     pull(&controls.url, model, |draft, value| draft.url = value)
 }
 
-fn pull<F>(
-    target: &TextBox,
-    model: &PageState<view_models::AuthorsPage>,
-    write: F,
-) -> WinResult<()>
+fn pull<F>(target: &TextBox, model: &PageState<view_models::AuthorsPage>, write: F) -> WinResult<()>
 where
     F: Fn(&mut AuthorsState, String) + Send + 'static,
 {
@@ -187,22 +228,22 @@ fn wire_list(
 }
 
 /// UI 线程命令按钮：`on_click` 的闭包要求 `'static`，所以每条命令自己克隆句柄。
-fn command(label: &str, run: impl Fn() + Send + 'static) -> WinResult<Button> {
-    let button = widgets::button(label)?;
+fn command(button: Button, run: impl Fn() + Send + 'static) -> WinResult<Button> {
     widgets::on_click(&button, run)?;
     Ok(button)
 }
 
-/// 主体：左列表卡 + 右表单卡（对偶 `ColumnDefinitions="280,*"`，间距 24）。
+/// 左列表与右表单分别滚动，短窗口下仍可访问操作按钮。
 fn content_grid(controls: &Controls, save: &Button, cancel: &Button) -> WinResult<Grid> {
-    let left = widgets::vstack(12.0)?;
-    widgets::add(&left, &widgets::section_text("作者列表")?)?;
-    widgets::min_width(&controls.list, LIST_COLUMN_WIDTH - 2.0 * CARD_PADDING)?;
-    widgets::add(&left, &controls.list)?;
-    let left_card = widgets::card(&left)?;
+    let left_card = author_card("作者列表", &controls.list)?;
 
-    let fields = widgets::vstack(16.0)?;
-    for field in [&controls.id, &controls.name, &controls.twitter, &controls.url] {
+    let fields = widgets::vstack(12.0)?;
+    for field in [
+        &controls.id,
+        &controls.name,
+        &controls.twitter,
+        &controls.url,
+    ] {
         widgets::add(&fields, field)?;
     }
     let buttons = widgets::hstack(8.0)?;
@@ -211,16 +252,10 @@ fn content_grid(controls: &Controls, save: &Button, cancel: &Button) -> WinResul
     widgets::add(&buttons, &controls.delete)?;
     widgets::add(&fields, &buttons)?;
 
-    let right = widgets::vstack(12.0)?;
-    widgets::add(&right, &widgets::section_text("作者信息")?)?;
-    widgets::add(&right, &fields)?;
-    let right_card = widgets::card(&right)?;
+    let right_card = author_card("作者信息", &widgets::scroll_viewer(&fields)?)?;
 
-    let grid = widgets::grid(&[], &[])?;
-    grid.SetColumnSpacing(24.0)?;
-    widgets::append_column(&grid, &Length::Pixel(LIST_COLUMN_WIDTH))?;
-    widgets::append_column(&grid, &Length::Star(1.0))?;
-    widgets::place(&left_card, 0, 0)?;
+    let grid = widgets::grid(&[], &[Length::Pixel(LIST_COLUMN_WIDTH), Length::Star(1.0)])?;
+    grid.SetColumnSpacing(16.0)?;
     widgets::put(&grid, &left_card)?;
     widgets::place(&right_card, 0, 1)?;
     widgets::put(&grid, &right_card)?;
@@ -228,12 +263,21 @@ fn content_grid(controls: &Controls, save: &Button, cancel: &Button) -> WinResul
     Ok(grid)
 }
 
-/// 页头 + 主体两行（对偶外层 `Grid RowSpacing="24"`，行 `[Auto,*]`）。
-/// 原版主体不套 `ScrollViewer`：两栏各自撑满，列表自己滚。
+fn author_card<P>(title: &str, content: P) -> WinResult<Border>
+where
+    P: Param<UIElement> + Param<FrameworkElement> + Copy,
+{
+    let grid = widgets::grid(&[Length::Auto, Length::Star(1.0)], &[])?;
+    grid.SetRowSpacing(12.0)?;
+    widgets::put(&grid, &widgets::section_text(title)?)?;
+    widgets::place(content, 1, 0)?;
+    widgets::put(&grid, content)?;
+    widgets::card(&grid)
+}
+
 fn page_grid(header: &super::PageHeader, body: &Grid) -> WinResult<Grid> {
     let root = widgets::grid(&[Length::Auto, Length::Star(1.0)], &[])?;
-    root.SetRowSpacing(24.0)?;
-    widgets::place(&header.root, 0, 0)?;
+    root.SetRowSpacing(16.0)?;
     widgets::put(&root, &header.root)?;
     widgets::place(body, 1, 0)?;
     widgets::put(&root, body)?;

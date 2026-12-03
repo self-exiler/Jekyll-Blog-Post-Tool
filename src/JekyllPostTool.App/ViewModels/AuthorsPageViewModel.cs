@@ -22,22 +22,22 @@ public sealed partial class AuthorsPageViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelection))]
     [NotifyPropertyChangedFor(nameof(IsReadOnly))]
-    private Author? _selectedAuthor;
+    public partial Author? SelectedAuthor { get; set; }
 
     [ObservableProperty]
-    private string _id = string.Empty;
+    public partial string Id { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _name = string.Empty;
+    public partial string Name { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _twitter = string.Empty;
+    public partial string Twitter { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _url = string.Empty;
+    public partial string Url { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private bool _isNewAuthor;
+    public partial bool IsNewAuthor { get; set; }
 
     public bool HasSelection => SelectedAuthor is not null || IsNewAuthor;
 

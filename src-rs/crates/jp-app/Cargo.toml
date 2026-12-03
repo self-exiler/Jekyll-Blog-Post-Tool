@@ -26,12 +26,13 @@ windows-core.workspace = true
 # 特性名取自 winui3 的 Cargo.toml；`XamlApp_Navigation` 已含 Controls/Navigation，
 # 仍显式列出 `UI_Xaml_Controls`，因为界面全部由代码构建、控件是硬依赖。
 winui3 = { workspace = true, features = [
-    "MsixDynamicDependency",
     "Foundation",
     "UI_Dispatching",
     "UI_Windowing",
     "UI_Composition",
     "UI_Xaml_Media",
+    "UI_Xaml_Media_Imaging",
+    "UI_Xaml_Automation",
     "UI_Xaml_Controls",
     # Button/CheckBox/ComboBox/ListView/RadioButton/StackPanel 在 winui3 里
     # 由 UI_Composition + UI_Xaml_Controls_Primitives 双门控，只开 Controls 拿不到。
@@ -44,6 +45,8 @@ winui3 = { workspace = true, features = [
     "UI_Xaml_Navigation",
     "XamlApp",
     "XamlApp_Navigation",
+    # 未打包运行：用 PackageDependency 把已安装的 Windows App Runtime 挂进进程。
+    "MsixDynamicDependency",
 ] }
 pulldown-cmark = { version = "0.13.4", default-features = false }
 
@@ -58,11 +61,10 @@ features = [
     # `PickSingleFolderAsync`/`PickSingleFileAsync`/`PickMultipleFilesAsync` 在
     # windows 0.62 投影里由 Storage_Search 门控。
     "Storage_Search",
-    # `Windows::UI::Color`（画刷取色用）；`UI_Text` 给 `FontWeight`。
+    # 命令栏透明背景与 Markdown 预览字重。
     "UI",
     "UI_Text",
     "Win32_Foundation",
-    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     # `IInitializeWithWindow`（文件/目录选择器挂窗）在 windows 0.62 里归 Win32_UI_Shell。
     "Win32_UI_Shell",

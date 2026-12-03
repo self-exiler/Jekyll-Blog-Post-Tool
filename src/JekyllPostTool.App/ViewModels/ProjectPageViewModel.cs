@@ -18,7 +18,7 @@ public sealed partial class ProjectPageViewModel : ObservableObject
     private readonly WinUIDialogService _dialogService;
 
     [ObservableProperty]
-    private string _projectPath = "未选择项目";
+    public partial string ProjectPath { get; set; } = "未选择项目";
 
     public ProjectPageViewModel(
         ProjectContext projectContext,

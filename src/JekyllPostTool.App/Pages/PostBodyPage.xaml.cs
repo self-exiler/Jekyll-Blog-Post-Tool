@@ -29,11 +29,21 @@ public sealed partial class PostBodyPage : Page
         _previewTimer.Tick += (_, _) =>
         {
             _previewTimer.Stop();
-            MarkdownPreview.Text = ViewModel.Body;
+            RefreshPreview();
         };
 
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        PreviewToggle.Checked += OnPreviewToggleChanged;
+        PreviewToggle.Unchecked += OnPreviewToggleChanged;
+        RefreshPreview();
+    }
+
+    private void RefreshPreview()
+    {
         MarkdownPreview.Text = ViewModel.Body;
+        PreviewHint.Visibility = string.IsNullOrWhiteSpace(ViewModel.Body)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -58,11 +68,12 @@ public sealed partial class PostBodyPage : Page
     /// <summary>
     /// 切换实时预览分栏。
     /// </summary>
-    private void OnPreviewToggleClick(object sender, RoutedEventArgs e)
+    private void OnPreviewToggleChanged(object sender, RoutedEventArgs e)
     {
         var show = PreviewToggle.IsChecked == true;
         PreviewBorder.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         PreviewColumn.Width = show ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        EditorGrid.ColumnSpacing = show ? 12 : 0;
     }
 
     // --- 工具栏命令 ---

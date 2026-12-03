@@ -14,13 +14,13 @@ public sealed partial class AdvancedPageViewModel : ObservableObject
     private readonly WinUIDialogService _dialogService;
 
     [ObservableProperty]
-    private string _aiBaseUrl = string.Empty;
+    public partial string AiBaseUrl { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _aiApiKey = string.Empty;
+    public partial string AiApiKey { get; set; } = string.Empty;
 
     [ObservableProperty]
-    private string _aiModel = string.Empty;
+    public partial string AiModel { get; set; } = string.Empty;
 
     public AdvancedPageViewModel(AiSettingsService aiSettingsService, WinUIDialogService dialogService)
     {

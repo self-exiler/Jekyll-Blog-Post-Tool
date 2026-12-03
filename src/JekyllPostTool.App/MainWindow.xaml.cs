@@ -2,16 +2,8 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
 
-// To learn more about WinUI, the WinUI project structure,
-// and more about our project templates, see: http://aka.ms/winui-project-info.
-
 namespace JekyllPostTool_App;
 
-/// <summary>
-/// The application window. This hosts a Frame that displays pages. Add your
-/// UI and logic to MainPage.xaml / MainPage.xaml.cs instead of here so you
-/// can use Page features such as navigation events and the Loaded lifecycle.
-/// </summary>
 public sealed partial class MainWindow : Window
 {
     public MainWindow()
@@ -19,21 +11,16 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
 
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
-
+        SetTitleBar(Shell.WindowTitleBar);
         AppWindow.SetIcon("Assets/AppIcon.ico");
-
-        // Navigate the root frame to the main page on startup.
-        RootFrame.Navigate(typeof(MainPage));
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
 
         // XamlRoot 在内容载入后才可用，届时再做 DPI 换算与窗口尺寸设置
         ((FrameworkElement)Content).Loaded += OnContentLoaded;
     }
 
     /// <summary>
-    /// 界面原型设计 §2.4：默认 1200×800，最小 900×600（逻辑像素）。
-    /// AppWindow API 使用物理像素，按 RasterizationScale 换算，
-    /// 否则高缩放屏上窗口会比预期小。
+    /// 按逻辑像素设置首选尺寸，并限制在当前显示器的工作区内。
     /// </summary>
     private void OnContentLoaded(object sender, RoutedEventArgs e)
     {
@@ -45,14 +32,20 @@ public sealed partial class MainWindow : Window
             scale = 1.0;
         }
 
-        AppWindow.Resize(new SizeInt32(
-            (int)Math.Round(1200 * scale),
-            (int)Math.Round(800 * scale)));
+        var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
+        var area = display.WorkArea;
+        var width = Math.Min((int)Math.Round(1200 * scale), area.Width);
+        var height = Math.Min((int)Math.Round(800 * scale), area.Height);
+        AppWindow.MoveAndResize(new RectInt32(
+            area.X + (area.Width - width) / 2,
+            area.Y + Math.Min(area.Height / 10, area.Height - height),
+            width,
+            height), display);
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
-            presenter.PreferredMinimumWidth = (int)Math.Round(900 * scale);
-            presenter.PreferredMinimumHeight = (int)Math.Round(600 * scale);
+            presenter.PreferredMinimumWidth = Math.Min((int)Math.Round(900 * scale), area.Width);
+            presenter.PreferredMinimumHeight = Math.Min((int)Math.Round(600 * scale), area.Height);
         }
     }
 }
