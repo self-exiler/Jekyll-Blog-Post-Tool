@@ -37,7 +37,9 @@
 - Visual Studio 的“使用 C++ 的桌面开发”工作负载（编译安装期运行时检查 DLL）
 - 联网：首次构建 Rust 版会下载 WinAppSDK redist ZIP（约 504 MB，缓存于 `installer/cache/`）
 - WiX **不需要单独装**：仓库 `.config/dotnet-tools.json` 钉了 5.0.2，`build.ps1` 会自动
-  `dotnet tool restore`，与 CI 的打包器版本完全一致（不要用机器上的全局 wix，版本不同会产出不同 MSI）
+  `dotnet tool restore`，并在缺 `WixToolset.UI.wixext/5.0.2` 时自动 `wix extension add -g`
+  （`-ext` 不会自己去 NuGet 拉，干净机器上不补这一步会直接报 WIX0144）。
+  本地与 CI 因此用同一个打包器版本，不要用机器上的全局 wix
 
 ```powershell
 pwsh -File installer\build.ps1                          # 测试 + 两个版本都构建

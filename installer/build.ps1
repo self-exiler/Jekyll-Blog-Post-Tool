@@ -66,7 +66,8 @@ $WinAppSdkRedistUrl = "https://aka.ms/windowsappsdk/2.5/2.5.1/Microsoft.WindowsA
 $WinAppSdkRedistSha256 = "3C6D3B4D80A194BB4F9A9A91E00F074B7D539929AB53FB7DDE3EF9D8A21DDBB4"
 
 $WixVersion = "5.0.2"
-$WixUiExtension = "WixToolset.UI.wixext/$WixVersion"
+$WixUiExtensionId = "WixToolset.UI.wixext"
+$WixUiExtension = "$WixUiExtensionId/$WixVersion"
 
 # ---------------------------------------------------------------- 通用工具
 
@@ -131,6 +132,18 @@ function Invoke-Wix([string[]]$WixArgs) {
     if ($script:wixCli.Count -gt 1) { $launcher = @($script:wixCli[1..($script:wixCli.Count - 1)]) }
     $all = $launcher + $WixArgs
     & $exe @all
+}
+
+function Ensure-WixUiExtension {
+    # -ext 只认"已安装"的扩展，不会自动从 NuGet 拉：干净机器（CI）直接 build 会报
+    # WIX0144 The extension ... could not be found。本地往往被旧版全局 wix 装过而侥幸通过，
+    # 所以这里显式补齐，且必须是与 $WixVersion 配套的那一版。
+    $list = (Invoke-Wix @("extension", "list", "-g") | Out-String)
+    if ($list -match "WixToolset\.UI\.wixext\s+$([regex]::Escape($WixVersion))") { return }
+
+    Write-Host "== 安装 WiX UI 扩展 $WixVersion ==" -ForegroundColor Cyan
+    Invoke-Wix @("extension", "add", "-g", $WixUiExtension)
+    if ($LASTEXITCODE -ne 0) { throw "WiX UI 扩展安装失败：$WixUiExtension" }
 }
 
 # ---------------------------------------------------------------- 安装期运行时检查 DLL
@@ -336,7 +349,7 @@ function Build-Dotnet {
     Write-Host "== 编译 .NET 版 MSI ==" -ForegroundColor Cyan
     Invoke-Wix @(
         "build", $wxs, "-arch", "x64",
-        "-ext", $WixUiExtension, "-culture", "zh-CN",
+        "-ext", $WixUiExtensionId, "-culture", "zh-CN",
         "-d", "Version=$Version", "-d", "PublishDir=$stage", "-d", "RuntimeCheckDll=$RuntimeCheckDll",
         "-o", $out
     )
@@ -394,7 +407,7 @@ function Build-Rust {
     Write-Host "== 编译 Rust 版 MSI ==" -ForegroundColor Cyan
     Invoke-Wix @(
         "build", $wxs, "-arch", "x64",
-        "-ext", $WixUiExtension, "-culture", "zh-CN",
+        "-ext", $WixUiExtensionId, "-culture", "zh-CN",
         "-d", "Version=$Version", "-d", "RustStage=$stage", "-d", "RuntimeCheckDll=$RuntimeCheckDll",
         "-o", $out
     )
@@ -409,6 +422,7 @@ Write-Host "版本：$Version" -ForegroundColor Cyan
 
 $script:wixCli = Resolve-Wix
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+Ensure-WixUiExtension
 
 if (-not $SkipTests) { Invoke-Tests }
 
